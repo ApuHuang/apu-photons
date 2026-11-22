@@ -39,6 +39,7 @@ def hamilton_adams(cfa, pattern: str, xp=np, ndi=_ndi):
 
     - 綠：沿梯度小的方向（水平或垂直）內插，加二階修正（Hamilton–Adams）；兩個方向一樣時取平均
     - 紅、藍：在完整的綠上內插色差 R−G、B−G（雙線性），色差在星點邊緣比各色本身平緩
+    - 綠的估計值夾在四個相鄰綠的範圍：二階修正在飽和亮星很陡的邊緣會衝到負值（D810 實測）；實拍銳利度幾乎不變
     - 紅、藍的估計值不低於 3×3 內同色樣本的最小值（只限下限）：色差在很陡的亮星邊緣會衝過頭，
       變成一顆顆冷像素（IC434 不限時每百萬像素 40 個）；上下都限的話銳利度退回 bilinear
 
@@ -57,6 +58,10 @@ def hamilton_adams(cfa, pattern: str, xp=np, ndi=_ndi):
     dh = xp.abs(left - right) + xp.abs(lap_h)
     dv = xp.abs(up - down) + xp.abs(lap_v)
     g_est = xp.where(dh < dv, gh, xp.where(dv < dh, gv, (gh + gv) * 0.5))
+    # 夾在四個相鄰綠的範圍：二階修正項在飽和亮星很陡的邊緣會衝過頭（D810 實測綠色版出現負值的冷像素）
+    lo_g = xp.minimum(xp.minimum(left, right), xp.minimum(up, down))
+    hi_g = xp.maximum(xp.maximum(left, right), xp.maximum(up, down))
+    g_est = xp.clip(g_est, lo_g, hi_g)
     g = xp.where(m["G"], cfa, g_est).astype(xp.float32)
     out = xp.empty((3,) + tuple(cfa.shape), xp.float32)
     out[1] = g

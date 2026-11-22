@@ -124,8 +124,15 @@ def test_full_stack(tmp_path, bayer):
     # 那張有軌跡的 frame 剔除像素比例應該最高
     trail = res.project.frames[3]
     others = [f.rejected_pixel_fraction for f in res.project.frames if f is not trail]
-    # 0.3 起內插限幅：軌跡兩側的負向過衝不再被當成低端離群值剔除，軌跡那張的剔除比例略降（彩色 4.8% → 4.65%）
-    assert trail.rejected_pixel_fraction > 1.8 * max(others)
+    # 0.3 起內插限幅：軌跡兩側的負向過衝不再被當成低端離群值剔除，軌跡那張的剔除比例略降（彩色 4.8% → 4.65%）；
+    # 0.5 Bayer 改 Hamilton–Adams、綠夾在相鄰範圍：兩側過衝更少，彩色 4.5% → 4.1%（比例 1.92 → 1.62），軌跡本身照樣剔掉
+    assert trail.rejected_pixel_fraction > 1.5 * max(others)
+    # 成品沿著軌跡看不到殘留（7×7 最大值的中位數跟背景的最大值差不多：三種解馬賽克都約 +2.2σ）
+    vals = [lum[py - 3:py + 4, px - 3:px + 4].max() for px, py in
+            ((int(10 + s * (synth.W - 20)), int(30 + s * (synth.H - 60))) for s in np.linspace(0.1, 0.9, 400))]
+    bg0 = np.median(lum[40:-40, 40:-40])
+    noise0 = 1.4826 * np.median(np.abs(lum[40:-40, 40:-40] - bg0))
+    assert (np.median(vals) - bg0) / noise0 < 3.0
     # 熱像素與暗角已修正：背景平坦（邊角與中央差不到幾個雜訊）
     corner = np.median(lum[20:50, 20:60])
     center = np.median(lum[110:150, 140:180])

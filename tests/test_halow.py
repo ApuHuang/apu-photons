@@ -290,3 +290,18 @@ def test_master_band_shrinks_when_estimate_exceeds_gpu(monkeypatch, tmp_path):
     tmp = np.random.default_rng(3).normal(100, 5, (26, 64, 7380)).astype(np.float32)
     calibration._combine_memmap(tmp, tmp_path / "x.npy", SmallGPU(26 * 7380 * 52 * 20 / 0.8), 1, 2048, None)
     assert max(sizes) <= 20 and sum(sizes) == 64
+
+
+@pytest.mark.parametrize("pattern", PATTERNS)
+def test_green_within_neighbours(pattern):
+    """綠的估計值夾在四個相鄰綠的範圍內：飽和亮星很陡的邊緣不會衝成負值（D810 實測的冷像素）。"""
+    truth = _stars(seed=4)
+    truth[:, 120:126, 120:126] = 8.0                      # 飽和的平頂、很陡的邊
+    cfa = _mosaic(truth, pattern)
+    out = debayer.hamilton_adams(cfa, pattern)
+    p = np.pad(cfa, 1, mode="reflect")
+    nb = np.stack([p[1:-1, :-2], p[1:-1, 2:], p[:-2, 1:-1], p[2:, 1:-1]])
+    m = debayer._color_masks(pattern, cfa.shape, np)
+    est = ~m["G"]
+    assert (out[1][est] >= nb.min(axis=0)[est] - 1e-6).all() and (out[1][est] <= nb.max(axis=0)[est] + 1e-6).all()
+    assert out.min() >= 0
