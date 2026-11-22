@@ -86,13 +86,25 @@ def _combine_memmap(tmp: np.ndarray, path: Path, be: Backend, workers: int, memo
     if be.gpu:
         budget = min(memory_mb * 2 ** 20 * 4, int((be.memory_bytes() or 0) * 0.45))
         band = int(max(8, min(h, budget // bytes_per_row)))
-        for r0 in range(0, h, band):
-            m, _ = clip_combine(be.xp.asarray(tmp[:, r0:r0 + band]), low=3.0, high=3.0, xp=be.xp)
-            out[r0:r0 + band] = be.to_numpy(m)
+        r0 = 0
+        while r0 < h:
+            r1 = min(h, r0 + band)
+            try:
+                m, _ = clip_combine(be.xp.asarray(tmp[:, r0:r1]), low=3.0, high=3.0, xp=be.xp)
+            except Exception as exc:  # noqa: BLE001
+                # 顯示卡記憶體不足（大感光元件、張數多：D810 36MP × 26 張 dark）：這一段減半重試。
+                # 分段大小照舊估，沒有不足時跟以前逐位元相同（winsorized 的收斂判斷是整段一起，分段變了結果會差一點）
+                if not be.is_oom(exc) or band <= 8:
+                    raise
+                be.free()
+                band = max(8, band // 2)
+                continue
+            out[r0:r1] = be.to_numpy(m)
             del m
             be.free()
             if progress:
-                progress(min(h, r0 + band), h)
+                progress(r1, h)
+            r0 = r1
         return out
     band = int(max(8, min(MASTER_ROWS, memory_mb * 2 ** 20 // max(1, workers) // bytes_per_row)))
     bands = [(r0, min(h, r0 + band)) for r0 in range(0, h, band)]

@@ -1,4 +1,4 @@
-"""解馬賽克：Bayer 用 bilinear（MVP；VNG / AHD 列在 V1），富士 X-Trans 用色差內插。
+"""解馬賽克：Bayer 用 Hamilton–Adams（邊緣方向的綠＋色差內插，0.5），富士 X-Trans 用色差內插。
 輸入的切片起點必須對齊排列的週期（Bayer 偶數列、偶數行；X-Trans 6 的倍數）。
 
 可在 CPU（numpy + scipy.ndimage）或 GPU（cupy + cupyx.scipy.ndimage）上跑。
@@ -23,6 +23,49 @@ def _sparse(cfa, pattern: str, color: str, xp):
         if c == color:
             dy, dx = i // 2, i % 2
             out[dy::2, dx::2] = cfa[dy::2, dx::2]
+    return out
+
+
+def _color_masks(pattern: str, shape, xp) -> dict:
+    out = {c: xp.zeros(tuple(shape), bool) for c in "RGB"}
+    for i, c in enumerate(pattern):
+        dy, dx = i // 2, i % 2
+        out[c][dy::2, dx::2] = True
+    return out
+
+
+def hamilton_adams(cfa, pattern: str, xp=np, ndi=_ndi):
+    """Bayer 解馬賽克（0.5 起的預設）：回傳 (3, H, W) 的 R, G, B；原本就是這個顏色的像素保持原值。
+
+    - 綠：沿梯度小的方向（水平或垂直）內插，加二階修正（Hamilton–Adams）；兩個方向一樣時取平均
+    - 紅、藍：在完整的綠上內插色差 R−G、B−G（雙線性），色差在星點邊緣比各色本身平緩
+    - 紅、藍的估計值不低於 3×3 內同色樣本的最小值（只限下限）：色差在很陡的亮星邊緣會衝過頭，
+      變成一顆顆冷像素（IC434 不限時每百萬像素 40 個）；上下都限的話銳利度退回 bilinear
+
+    跟 bilinear 比（實拍，PixInsight WBPP 的 master 當參考，同一批配對星）：四組彩色資料星點 FWHM 從 WBPP 的
+    1.05～1.15 倍變成 0.95～0.99 倍，合併 8×8 後的雜訊 0.75～1.01 倍（APU Astro 的研究紀錄 Photons_research/RESULTS_2026-11-22.md）。"""
+    cfa = xp.asarray(cfa, xp.float32)
+    m = _color_masks(pattern, cfa.shape, xp)
+    p = xp.pad(cfa, 2, mode="reflect")
+    c0 = p[2:-2, 2:-2]
+    left, right, up, down = p[2:-2, 1:-3], p[2:-2, 3:-1], p[1:-3, 2:-2], p[3:-1, 2:-2]
+    left2, right2, up2, down2 = p[2:-2, :-4], p[2:-2, 4:], p[:-4, 2:-2], p[4:, 2:-2]
+    lap_h = 2 * c0 - left2 - right2
+    lap_v = 2 * c0 - up2 - down2
+    gh = (left + right) * 0.5 + lap_h * 0.25
+    gv = (up + down) * 0.5 + lap_v * 0.25
+    dh = xp.abs(left - right) + xp.abs(lap_h)
+    dv = xp.abs(up - down) + xp.abs(lap_v)
+    g_est = xp.where(dh < dv, gh, xp.where(dv < dh, gv, (gh + gv) * 0.5))
+    g = xp.where(m["G"], cfa, g_est).astype(xp.float32)
+    out = xp.empty((3,) + tuple(cfa.shape), xp.float32)
+    out[1] = g
+    k = xp.asarray(_K_RB)
+    for i, c in ((0, "R"), (2, "B")):
+        mc = m[c]
+        est = g + ndi.convolve(xp.where(mc, cfa - g, 0).astype(xp.float32), k, mode="mirror")
+        lo = ndi.minimum_filter(xp.where(mc, cfa, xp.inf).astype(xp.float32), size=3, mode="mirror")
+        out[i] = xp.where(mc, cfa, xp.maximum(est, lo))
     return out
 
 
@@ -79,7 +122,8 @@ def xtrans_colordiff(data, pattern: str, xp=np, ndi=_ndi, wb: tuple[float, float
 
 
 def demosaic(data, pattern: str, xp=np, ndi=_ndi, wb: tuple[float, float] | None = None):
-    """依排列選解馬賽克的方法：Bayer 用 bilinear（照舊，不用 wb），X-Trans 用色差內插。回傳 (3, H, W)。"""
+    """依排列選解馬賽克的方法：Bayer 用 Hamilton–Adams（不用 wb；0.4 以前是 bilinear），X-Trans 用色差內插。
+    回傳 (3, H, W)。"""
     if cfa.is_xtrans(pattern):
         return xtrans_colordiff(data, pattern, xp, ndi, wb)
-    return bilinear(data, pattern, xp, ndi)
+    return hamilton_adams(data, pattern, xp, ndi)

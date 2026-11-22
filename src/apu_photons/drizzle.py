@@ -209,14 +209,33 @@ def drizzle(be: Backend, jobs: list[FrameJob], spec: DrizzleSpec, workdir, worke
         log(Msg("msg.drizzle_gpu", device=be.device, rows=rows, strips=len(strips)))
         cals = [np.load(j.cal_path, mmap_mode="r") for j in jobs]
         rmaps = [np.load(p, mmap_mode="r") for p in spec.map_paths] if spec.map_paths else None
-        for q0, q1 in strips:
-            acc, wsum = drizzle_strip(be, jobs, cals, rmaps, spec, q0, q1)
+        def strip_safe(q0, q1):
+            """顯示卡記憶體不足時把這一條拆成兩半重算；沒有不足時跟以前一樣。"""
+            try:
+                acc, wsum = drizzle_strip(be, jobs, cals, rmaps, spec, q0, q1)
+            except Exception as exc:  # noqa: BLE001
+                if not be.is_oom(exc) or q1 - q0 <= 16:
+                    raise
+                be.free()
+                log(Msg("msg.gpu_split", rows=q1 - q0))
+                mid = q0 + (q1 - q0) // 2
+                strip_safe(q0, mid)
+                strip_safe(mid, q1)
+                return
             _store(img_path, wgt_path, q0, be.to_numpy(acc), be.to_numpy(wsum))
             del acc, wsum
             be.free()
+
+        for q0, q1 in strips:
+            strip_safe(q0, q1)
             log(Msg("msg.drizzle_rows", done=q1, total=ho))
             if progress:
                 progress(q1, ho)
+        # strip_safe 遞迴參照自己（閉包循環）：拆開，memmap 才會馬上關（Windows 上快取檔才刪得掉）
+        strip_safe = None  # noqa: F841
+        cals.clear()
+        if rmaps:
+            rmaps.clear()
     else:
         rows = int(max(16, min(ho, memory_mb * 2 ** 20 // max(1, workers) // per_out_row)))
         # 條數至少是行程數的幾倍，工作量才平均

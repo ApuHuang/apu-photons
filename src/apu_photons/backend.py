@@ -37,6 +37,12 @@ class Backend:
         if self.gpu:
             self.xp.get_default_memory_pool().free_all_blocks()
 
+    @staticmethod
+    def is_oom(exc: BaseException) -> bool:
+        """這個例外是不是 GPU 記憶體不足（CuPy 的 OutOfMemoryError，或驅動程式的 CUDA_ERROR_OUT_OF_MEMORY）。"""
+        text = f"{type(exc).__name__} {exc}".lower()
+        return "outofmemory" in text or "out of memory" in text or "out_of_memory" in text
+
     def memory_bytes(self) -> int | None:
         """GPU 目前可用的記憶體。"""
         if not self.gpu:

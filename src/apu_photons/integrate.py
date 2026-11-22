@@ -239,21 +239,46 @@ def integrate(be: Backend, jobs: list[FrameJob], spec: BandSpec, workers: int, m
         with ThreadPoolExecutor(max_workers=max(2, workers)) as io:
             def fetch(b):
                 return [io.submit(read_patch, j, c, b[0], b[1], w, spec.bayer) for j, c in zip(jobs, cals)]
+            def compute(r0, r1, patches):
+                stack = be.xp.stack([warp_band(be, j, p, j.pattern(spec.bayer), r0, r1, w, spec.shape, spec.clamp)
+                                     for j, p in zip(jobs, patches)])
+                master, codes = combine_band(be, stack, weights, spec)
+                del stack
+                return _write_band(spec, r0, be.to_numpy(master), be.to_numpy(codes))
+
+            def compute_safe(r0, r1, patches):
+                """顯示卡記憶體不足時把這一段拆成兩半重算（各自重讀）；沒有不足時跟以前一樣。"""
+                try:
+                    return compute(r0, r1, patches)
+                except Exception as exc:  # noqa: BLE001
+                    if not be.is_oom(exc) or r1 - r0 <= 8:
+                        raise
+                be.free()
+                log(Msg("msg.gpu_split", rows=r1 - r0))
+                mid = r0 + (r1 - r0) // 2
+                parts = []
+                for a, b in ((r0, mid), (mid, r1)):
+                    sub = [read_patch(j, c, a, b, w, spec.bayer) for j, c in zip(jobs, cals)]
+                    parts.append(compute_safe(a, b, sub))
+                cov = np.concatenate([parts[0][0], parts[1][0]], axis=0)
+                return cov, parts[0][1] + parts[1][1]
+
             pending = fetch(bands[0])
             for k, (r0, r1) in enumerate(bands):
                 patches = [f.result() for f in pending]
                 if k + 1 < len(bands):
                     pending = fetch(bands[k + 1])  # 算這段時先讀下一段
-                stack = be.xp.stack([warp_band(be, j, p, j.pattern(spec.bayer), r0, r1, w, spec.shape, spec.clamp)
-                                     for j, p in zip(jobs, patches)])
-                master, codes = combine_band(be, stack, weights, spec)
-                del stack
-                cov, cnt = _write_band(spec, r0, be.to_numpy(master), be.to_numpy(codes))
+                cov, cnt = compute_safe(r0, r1, patches)
+                del patches
                 coverage[r0:r1], counts = cov, counts + cnt
                 be.free()
                 log(Msg("msg.integrate_rows", done=r1, total=h))
                 if progress:
                     progress(r1, h)
+        # compute_safe 遞迴參照自己（閉包循環）：不拆開的話 cals 的 memmap 要等垃圾回收才關，
+        # Windows 上快取檔刪不掉（清除快取失敗）
+        compute_safe = None  # noqa: F841
+        cals.clear()
         return coverage, counts
 
     band = int(max(8, min(h, memory_mb * 2 ** 20 // max(1, workers) // bytes_per_row)))
