@@ -115,6 +115,7 @@ class FakeGPU:
     name, gpu, device = "cuda", True, "fake"
     xp, ndi = np, ndi
     is_oom = staticmethod(backend.Backend.is_oom)
+    fit_rows = backend.Backend.fit_rows
 
     def asarray(self, a, dtype=None):
         return np.asarray(a, dtype=dtype)
@@ -234,3 +235,58 @@ def test_gpu_path_releases_cache_files(monkeypatch, tmp_path):
         assert not cache.exists()
     finally:
         gc.enable()
+
+
+@pytest.mark.skipif(not HAS_GPU, reason="沒有 NVIDIA GPU / CuPy")
+def test_real_gpu_memory_released_before_retry(monkeypatch, tmp_path):
+    """真的 GPU：失敗那次占滿顯示卡再丟記憶體不足，重試時要拿得回記憶體
+    （2026-11-22：在 except 裡 free 放不掉——traceback 還拿著那些陣列——之後每次重試都不足）。"""
+    be = backend.select("gpu")
+    real = calibration.clip_combine
+    calls = []
+
+    def hog_then_fail(stack, *a, **k):
+        calls.append(stack.shape[1])
+        if len(calls) == 1:
+            free, _total = be.xp.cuda.runtime.memGetInfo()
+            big = be.xp.empty(int(free * 0.9) // 4, be.xp.float32)  # noqa: F841  （例外的 traceback 會拿著它）
+            raise OutOfMemoryError("Out of memory allocating ...")
+        return real(stack, *a, **k)
+
+    monkeypatch.setattr(calibration, "clip_combine", hog_then_fail)
+    tmp = np.random.default_rng(2).normal(100, 5, (12, 64, 512)).astype(np.float32)
+    out = calibration._combine_memmap(tmp, tmp_path / "x.npy", be, 1, 2048, None)
+    assert calls[0] == 64 and calls[1] == 32 and out.shape == (64, 512)
+
+
+class SmallGPU(FakeGPU):
+    def __init__(self, free):
+        self._free = free
+
+    def memory_bytes(self):
+        return self._free
+
+
+def test_fit_rows_keeps_band_when_it_fits():
+    """照舊估的分段放得下就不動（結果跟以前逐位元相同），放不下才縮到放得下。"""
+    from apu_photons.combine import GPU_PEAK_BYTES
+    n, w = 26, 7380                                             # D810 × 26 張
+    per_row = n * w * GPU_PEAK_BYTES
+    assert SmallGPU(24 * 2 ** 30).fit_rows(500, per_row) == 500
+    rows = SmallGPU(22 * 2 ** 30).fit_rows(2797, per_row)       # 以前估的 2797 列要約 25 GB
+    assert rows < 2797 and rows * per_row <= 22 * 2 ** 30 * backend.GPU_FILL
+    assert SmallGPU(10 * 2 ** 20).fit_rows(2797, per_row) == 8  # 再小也至少 8 列
+
+
+def test_master_band_shrinks_when_estimate_exceeds_gpu(monkeypatch, tmp_path):
+    sizes = []
+    real = calibration.clip_combine
+
+    def spy(stack, *a, **k):
+        sizes.append(stack.shape[1])
+        return real(stack, *a, **k)
+
+    monkeypatch.setattr(calibration, "clip_combine", spy)
+    tmp = np.random.default_rng(3).normal(100, 5, (26, 64, 7380)).astype(np.float32)
+    calibration._combine_memmap(tmp, tmp_path / "x.npy", SmallGPU(26 * 7380 * 52 * 20 / 0.8), 1, 2048, None)
+    assert max(sizes) <= 20 and sum(sizes) == 64

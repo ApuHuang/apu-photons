@@ -15,7 +15,7 @@ import numpy as np
 
 from . import cfa
 from .backend import CPU, Backend
-from .combine import HIGH, LOW, OUT_OF_BOUNDS, clip_combine
+from .combine import GPU_PEAK_BYTES, HIGH, LOW, OUT_OF_BOUNDS, clip_combine
 from .debayer import demosaic
 from .i18n import Msg
 from .localnorm import eval_offset
@@ -233,6 +233,8 @@ def integrate(be: Backend, jobs: list[FrameJob], spec: BandSpec, workers: int, m
     if be.gpu:
         budget = min(memory_mb * 2 ** 20 * 4, int((be.memory_bytes() or 0) * 0.45))
         band = int(max(8, min(h, budget // bytes_per_row)))
+        # 實際的高點：整疊（n × 色版）＋逐色版剔除時的暫存（GPU_PEAK_BYTES，一次一個色版）。放得下就跟以前一樣
+        band = be.fit_rows(band, n * w * (4 * nch + GPU_PEAK_BYTES))
         log(Msg("msg.integrate_gpu", device=be.device, band=band))
         cals = [np.load(j.cal_path, mmap_mode="r") for j in jobs]
         bands = [(r0, min(h, r0 + band)) for r0 in range(0, h, band)]

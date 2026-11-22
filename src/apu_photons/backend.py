@@ -43,6 +43,13 @@ class Backend:
         text = f"{type(exc).__name__} {exc}".lower()
         return "outofmemory" in text or "out of memory" in text or "out_of_memory" in text
 
+    def fit_rows(self, rows: int, peak_bytes_per_row: int, floor: int = 8) -> int:
+        """GPU 分段：照舊估的列數（rows）放得進顯示卡就不動（結果跟以前逐位元相同），放不下才縮到放得下。
+        peak_bytes_per_row：一列實際用到的最大記憶體（實測，見 combine.GPU_PEAK_BYTES）。用剩下記憶體的 GPU_FILL。"""
+        free = self.memory_bytes() or 0
+        cap = int(free * GPU_FILL) // max(1, int(peak_bytes_per_row))
+        return int(max(floor, min(rows, cap)))
+
     def memory_bytes(self) -> int | None:
         """GPU 目前可用的記憶體。"""
         if not self.gpu:
@@ -50,6 +57,10 @@ class Backend:
         free, _total = self.xp.cuda.runtime.memGetInfo()
         return int(free)
 
+
+# 分段最多用顯示卡剩下記憶體的這個比例（CuPy 載入 kernel 也要一點記憶體；在那時候不足，同一個行程裡之後的
+# CUDA 呼叫都會失敗，重試救不回來——2026-11-22 D810 實測）
+GPU_FILL = 0.8
 
 CPU = Backend("cpu", np, _scipy_ndi)
 # 最近一次 GPU 偵測失敗的原因（給錯誤訊息與介面顯示）

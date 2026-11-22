@@ -211,11 +211,15 @@ def drizzle(be: Backend, jobs: list[FrameJob], spec: DrizzleSpec, workdir, worke
         rmaps = [np.load(p, mmap_mode="r") for p in spec.map_paths] if spec.map_paths else None
         def strip_safe(q0, q1):
             """顯示卡記憶體不足時把這一條拆成兩半重算；沒有不足時跟以前一樣。"""
+            oom = False
             try:
                 acc, wsum = drizzle_strip(be, jobs, cals, rmaps, spec, q0, q1)
             except Exception as exc:  # noqa: BLE001
                 if not be.is_oom(exc) or q1 - q0 <= 16:
                     raise
+                oom = True
+            if oom:
+                # 在 except 外面才釋放（例外的 traceback 拿著失敗那次的陣列）
                 be.free()
                 log(Msg("msg.gpu_split", rows=q1 - q0))
                 mid = q0 + (q1 - q0) // 2

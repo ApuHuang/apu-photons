@@ -17,7 +17,7 @@ from scipy.ndimage import median_filter, uniform_filter
 from . import cfa
 from .backend import CPU, Backend
 from .cache import require_space, tmp_dir
-from .combine import clip_combine
+from .combine import GPU_PEAK_BYTES, clip_combine
 from .i18n import Msg
 from .imageio import cfa_masks, load_image, write_fits
 
@@ -86,9 +86,11 @@ def _combine_memmap(tmp: np.ndarray, path: Path, be: Backend, workers: int, memo
     if be.gpu:
         budget = min(memory_mb * 2 ** 20 * 4, int((be.memory_bytes() or 0) * 0.45))
         band = int(max(8, min(h, budget // bytes_per_row)))
+        band = be.fit_rows(band, n * w * GPU_PEAK_BYTES)   # 放得下就跟以前一樣，放不下才縮
         r0 = 0
         while r0 < h:
             r1 = min(h, r0 + band)
+            oom = False
             try:
                 m, _ = clip_combine(be.xp.asarray(tmp[:, r0:r1]), low=3.0, high=3.0, xp=be.xp)
             except Exception as exc:  # noqa: BLE001
@@ -96,6 +98,10 @@ def _combine_memmap(tmp: np.ndarray, path: Path, be: Backend, workers: int, memo
                 # 分段大小照舊估，沒有不足時跟以前逐位元相同（winsorized 的收斂判斷是整段一起，分段變了結果會差一點）
                 if not be.is_oom(exc) or band <= 8:
                     raise
+                oom = True
+            if oom:
+                # 要在 except 外面才釋放：例外的 traceback 還拿著失敗那次的大陣列，在 except 裡 free 放不掉，
+                # 之後每次重試都還是不足（2026-11-22 D810 實測）
                 be.free()
                 band = max(8, band // 2)
                 continue

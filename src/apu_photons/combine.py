@@ -12,6 +12,9 @@ import numpy as np
 
 VALID, LOW, HIGH, SATURATED, OUT_OF_BOUNDS, COSMETIC = 0, 1, 2, 3, 4, 5
 MIN_FOR_CLIP = 3
+# clip_combine（winsorized）在 GPU 上每個元素（張數 × 列 × 行）實際用到的最大記憶體（含輸入；CuPy 記憶體池的高點，
+# 2026-11-22 實測 46～48 bytes）。以前分段時估 16，D810（7380 寬 × 26 張）一段 2797 列要 24.7 GB → 顯示卡不夠
+GPU_PEAK_BYTES = 52
 
 
 def _median(xp, x, valid, n):
