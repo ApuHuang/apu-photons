@@ -69,6 +69,7 @@ class Frame:
     distortion: dict | None = None            # 畸變修正（選用，register.fit_distortion）；None = 只有相似變換
     bg_loc: list | None = None                # 每通道的背景位置（校正後，Stage 4 正規化用）
     bg_grid: dict | None = None               # 背景格點（local normalization 用，localnorm.background_grid）
+    star_wb: tuple | None = None              # Bayer 解馬賽克用的星點白平衡（G/R, G/B；debayer.star_white_balance）
     norm: dict | None = None                  # {"scale": [...], "offset": [...]}，每通道一個
     weight: float | None = None
     rejected_pixel_fraction: float | None = None

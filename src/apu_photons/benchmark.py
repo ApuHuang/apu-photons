@@ -135,14 +135,32 @@ def _upsample(a: np.ndarray, n: int, axis: int, step: int) -> np.ndarray:
     return np.take(a, i0, axis=axis) * (1 - f) + np.take(a, i1, axis=axis) * f
 
 
-def _background(img: np.ndarray) -> np.ndarray:
+def _background(img: np.ndarray, valid: np.ndarray | None = None) -> np.ndarray:
     """16×16 區塊中位數 → 5×5 中位數平滑（約 80 像素）→ 雙線性放大。
 
-    用區塊中位數而不是每 16 點取一點：背景模型自己的雜訊會原封不動地進到合併後的雜訊裡。"""
+    用區塊中位數而不是每 16 點取一點：背景模型自己的雜訊會原封不動地進到合併後的雜訊裡。
+    valid：區塊中位數只用有效像素；完全沒有有效像素的區塊用最近的有效區塊。以前無效處填整張的中位數，
+    有效範圍邊界的背景被拉向整張的中位數，邊上一整排被當成冷像素（RedCat 約 700 個，2026-11-24）。"""
     b = BACKGROUND_BLOCK
     h, w = (img.shape[0] // b) * b, (img.shape[1] // b) * b
-    blocks = img[:h, :w].reshape(h // b, b, w // b, b).transpose(0, 2, 1, 3).reshape(h // b, w // b, b * b)
-    small = ndi.median_filter(np.median(blocks, axis=2), 5, mode="nearest").astype(np.float32)
+
+    def blocks(a):
+        return a[:h, :w].reshape(h // b, b, w // b, b).transpose(0, 2, 1, 3).reshape(h // b, w // b, b * b)
+
+    if valid is None:
+        med = np.median(blocks(img), axis=2)
+    else:
+        bv = blocks(valid)
+        data = np.where(bv, blocks(img), np.nan)
+        empty = ~bv.any(axis=2)
+        with np.errstate(all="ignore"):
+            med = np.nanmedian(np.where(empty[..., None], 0.0, data), axis=2)
+        if empty.all():
+            med[:] = 0.0
+        elif empty.any():
+            idx = ndi.distance_transform_edt(empty, return_distances=False, return_indices=True)
+            med = med[tuple(idx)]
+    small = ndi.median_filter(med, 5, mode="nearest").astype(np.float32)
     return _upsample(_upsample(small, img.shape[0], 0, b), img.shape[1], 1, b)
 
 
@@ -185,8 +203,8 @@ def _star_mask(hp: np.ndarray, valid: np.ndarray, s0: float) -> np.ndarray:
 
 def _highpass(img: np.ndarray, valid: np.ndarray, with_mask: bool = True) -> tuple[np.ndarray, float, np.ndarray]:
     """去背景；回傳（高通, 背景雜訊 σ, 星點遮罩）。"""
-    filled = np.where(valid, img, np.median(img[valid]))
-    hp = (filled - _background(filled)).astype(np.float32)
+    # 背景只用有效像素估；無效處的高通是 0（不影響有效範圍邊上的判斷）
+    hp = np.where(valid, img - _background(img, valid), 0).astype(np.float32)
     s0 = _mad(_sample(hp[valid]))
     stars = _star_mask(hp, valid, s0) if with_mask else ndi.binary_dilation(hp > 3 * s0, iterations=3)
     sel = valid & ~stars

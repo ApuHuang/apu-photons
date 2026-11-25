@@ -258,9 +258,9 @@ def _run(inputs, output_dir: Path, s: Settings, cache: Path, log: _Log, warnings
         results = prepare(tasks, masters, frames[0].bayer, 1 if small else workers, log,
                           lambda d, t, base=base: report("prepare", base + d, total), grid=s.normalization == "local")
         done += len(frames)
-        for f, (_src, dst), (stars, loc, bg, err) in zip(frames, tasks, results):
+        for f, (_src, dst), (stars, loc, bg, wb, err) in zip(frames, tasks, results):
             f.calibrated_path = Path(dst)
-            f.bg_loc, f.bg_grid = loc, bg
+            f.bg_loc, f.bg_grid, f.star_wb = loc, bg, wb
             if err is not None:
                 f.reject("unreadable")
                 warnings.append(Msg("msg.calib_failed", name=f.name, error=err))
@@ -592,9 +592,12 @@ def _jobs(frames: list[Frame]) -> list[FrameJob]:
 
 
 def _wb(f: Frame) -> tuple[float, float] | None:
-    """X-Trans 解馬賽克用的白平衡（RAW 讀到的相機白平衡）；沒有或不是 X-Trans 時 None。"""
-    if not cfa.is_xtrans(f.bayer):
+    """解馬賽克用的白平衡（紅、藍相對綠的增益）。Bayer：這張的星點白平衡（校正後算的；星不夠時 None＝不調整）；
+    X-Trans：RAW 讀到的相機白平衡；單色或沒有時 None。"""
+    if not f.bayer:
         return None
+    if not cfa.is_xtrans(f.bayer):
+        return f.star_wb
     r, b = f.header.get("WBGAINR"), f.header.get("WBGAINB")
     try:
         r, b = float(r), float(b)

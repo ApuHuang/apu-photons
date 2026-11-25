@@ -9,6 +9,7 @@ import numpy as np
 
 from . import cfa
 from .calibration import Masters, calibrate
+from .debayer import star_white_balance
 from .i18n import Msg, get_language, set_language
 from .imageio import load_image
 from .localnorm import background_grid
@@ -57,9 +58,10 @@ def _robust_loc(a: np.ndarray) -> float:
 
 
 def _one(task: tuple[str, str]):
-    """(原始檔, 校正後的 .npy) → (校正後的 .npy, Stars 或 None, 背景位置或 None, 背景格點或 None, 錯誤訊息)
+    """(原始檔, 校正後的 .npy) → (校正後的 .npy, Stars 或 None, 背景位置或 None, 背景格點或 None, 星點白平衡或 None, 錯誤訊息)
 
-    背景位置與背景格點（Stage 4 正規化用）在這裡順便算：校正完的資料已經在記憶體裡，而且是多行程。"""
+    背景位置與背景格點（Stage 4 正規化用）、Bayer 解馬賽克用的星點白平衡在這裡順便算：
+    校正完的資料已經在記憶體裡，而且是多行程。"""
     src, dst = task
     try:
         dst_p = Path(dst)
@@ -74,14 +76,15 @@ def _one(task: tuple[str, str]):
         data = np.asarray(data)
         bayer = _W["bayer"]
         grid = background_grid(data, bayer) if _W.get("grid") else None
-        return dst, detect(data, bayer), channel_locations(data, bayer), grid, None
+        wb = star_white_balance(data, bayer) if bayer and not cfa.is_xtrans(bayer) else None
+        return dst, detect(data, bayer), channel_locations(data, bayer), grid, wb, None
     except Exception as exc:  # noqa: BLE001  單張失敗不中斷整批
-        return dst, None, None, None, str(exc)
+        return dst, None, None, None, None, str(exc)
 
 
 def prepare(tasks: list[tuple[str, str]], masters: Masters, bayer: str | None, workers: int, log, progress=None,
             grid: bool = False):
-    """依 tasks 順序回傳 [(Stars 或 None, 背景位置或 None, 背景格點或 None, 錯誤訊息)]。
+    """依 tasks 順序回傳 [(Stars 或 None, 背景位置或 None, 背景格點或 None, 星點白平衡或 None, 錯誤訊息)]。
     grid：順便算 local normalization 用的背景格點。"""
     out: list = [None] * len(tasks)
     if workers <= 1 or len(tasks) <= 1:
@@ -93,8 +96,8 @@ def prepare(tasks: list[tuple[str, str]], masters: Masters, bayer: str | None, w
                                    initargs=(masters, bayer, get_language(), grid))
         it = pool.map(_one, tasks)
     try:
-        for i, (_dst, stars, loc, bg, err) in enumerate(it):
-            out[i] = (stars, loc, bg, err)
+        for i, (_dst, stars, loc, bg, wb, err) in enumerate(it):
+            out[i] = (stars, loc, bg, wb, err)
             done = i + 1
             if progress:
                 progress(done, len(tasks))

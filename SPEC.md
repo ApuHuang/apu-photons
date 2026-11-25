@@ -267,7 +267,7 @@ Stage 8 Post / Output（對齊組共用裁切範圍）
 
 ### Stage 6 — Integrate
 - 分塊（tile / row-band）串流讀取，記憶體上限可設定，禁止一次載入全部 frame。
-- 非 drizzle 路徑：各 frame debayer（bilinear）→ 套 transform（內插，clamp）→ normalize → 加權 rejection 整合。
+- 非 drizzle 路徑：各 frame debayer（Bayer：RCD＋星點白平衡，0.5 起；X-Trans：色差內插）→ 套 transform（內插，clamp）→ normalize → 加權 rejection 整合。
 - Rejection：sigma clip / winsorized sigma clip，低／高各自的 σ 可設。
 - 每個整合組各自整合，輸出網格相同（同一對齊組的參考網格）。可用的 frame 少於 2 張的組不輸出並提醒。
 - 輸出：
@@ -607,7 +607,7 @@ file,sha256,group,fwhm_px,fwhm_arcsec,eccentricity,star_count,background,snr,sco
 ## 9. 待決事項
 
 1. ~~實作語言與框架~~ **已定**：Python ≥ 3.10，與 APU Pick 相同的套件（numpy、scipy、astropy、photutils、rawpy），GUI 沿用 Pick 的 Tk 暗房主題
-2. Debayer 演算法選擇（bilinear；VNG / AHD 列 V1）
+2. ~~Debayer 演算法選擇~~ **已定**（0.5）：Bayer 用 RCD＋星點白平衡，X-Trans 用色差內插（§10.11、§10.14）
 3. ~~RAW 是否納入 MVP~~ **已定**：納入，讀取方式比照 APU Pick 的 `rawfile.py`（rawpy，扣黑位後當 CFA）
 4. Rejection metadata 的具體壓縮格式
 5. Seestar 資料的特殊處理（已內建疊圖、檔案格式差異）
@@ -933,3 +933,52 @@ APU Astro Studio 的契約測試在雲端 macOS（ARM）與 Windows（x86）疊�
 故意做出同分，每種輸入順序都要選到同一張；0.4.0 的程式 5 個都失敗）。
 跨平台（ARM 對 x86）不可能逐位元相同：Background2D 的 sigma clipping 與 FWHM 疊代（收斂門檻 1e-3）會把浮點最後幾位的差
 放大到背景、FWHM 相對 5e-4～1e-3，master 星核最大差約峰值的 1e-3；離散的決定（參考張、配對星數、排除像素數）兩邊相同。
+
+### 10.14 RCD＋白平衡解馬賽克、dark 配對、熱像素門檻（2026-11-24～25，分支 `halow-gpu`，未發版）
+
+起因：彩色資料一般疊圖 FWHM 是 PixInsight WBPP 的 1.054～1.150 倍，單色只有 1.022 倍 → 主因是 bilinear 解馬賽克。
+研究紀錄（9 組實拍、71＋9 次疊圖）在 `D:\Astro\Photons_research\RESULTS_2026-11-22.md`。
+
+**解馬賽克（`debayer.py`）**：Bayer 改成 RCD（Ratio Corrected Demosaicing v2.3），X-Trans 照舊用色差內插。
+- **先乘星點白平衡、解馬賽克、再除回去**（`bayer_wb`）。白平衡由每張 frame 的星點測光算 G/R、G/B（`star_white_balance`，
+  在 prepare 的工作行程算，存在 `Frame.star_wb`）。Photons 的 flat 是每色各自正規化，保留了感光元件原本的色彩比例；
+  DSLR 這種紅只有綠 1/4 的資料直接做色差類解馬賽克會改星色（IC434 紅 ×1.85），而且每張剔除比例的中位數變成兩倍
+- RCD 內部的比例用固定尺度 65535，分段讀取時多讀 `RCD_RADIUS`＝10 px 邊界 → 分段方式不影響結果
+- 之前試的 Hamilton–Adams（HAlow，§ 分支前兩個 commit）已拿掉：它的「雜訊 0.75 倍」與剔除 ×1.89 都是沒加白平衡造成的
+  （同一份分支程式只換回 bilinear 時，QC 與 0.4.1 完全相同 → GPU 分段等其他改動對結果沒有影響）
+- **會改變輸出數值**（彩色資料），單色與 X-Trans 不變
+
+**dark 配對（`ingest._rank`）**：曝光在容許範圍（0.5%）內、溫度（取整數 °C）相同時，優先張數多的一組。
+Cygnus：300 秒 9 張與 301 秒 30 張都算吻合，以前 34 張 light 有 32 張配到 9 張的 master；現在都用 30 張那組。
+
+**master dark 的熱像素門檻（`calibration._dark_sigma`）**：殘差 > 5σ。整數 RAW 合成後殘差大多剛好是 0，MAD 會低估甚至等於 0
+（RedCat 的 302 秒 master 標了 303 萬個＝12.5%）。現在 MAD 小於「剔除極端值後的標準差」的一半時改用後者，下限是量化步長；
+MAD 正常時逐位元不變。`ALGO_VERSION` 升為 `calib-3`，舊的校正快取會重建。
+
+**評測工具（`benchmark.py`）**：高通背景只用有效像素算（以前有效範圍邊界會量出一排假的冷像素）。
+
+**實拍驗證**（÷ WBPP master；L＝色彩比例對齊後的亮度 8×8 合併雜訊；剔除＝QC 每張剔除比例的中位數）：
+
+| 資料 | FWHM bilinear → 分支 | L 雜訊 | R/G/B 雜訊 | 剔除 bilinear → 分支 |
+|---|---|---|---|---|
+| IC434（DSLR） | 1.150 → 0.964 | 0.985 | 0.99/1.07/1.20 | 0.52 → 0.41% |
+| Cygnus | 1.121 → 0.938 | 1.220 → 1.064 | 1.05/1.19/1.23 | 1.14 → 0.79% |
+| RedCat | 1.097 → 0.953 | 1.030 → 1.028 | 1.04/0.95/1.32 | 0.39 → 0.33% |
+| IC405 | 1.133 → 1.007 | 1.033 | 1.08/1.00/1.11 | 0.95 → 0.61% |
+| NGC1893 | 1.055 → 0.977 | 0.999 | 1.07/1.01/1.02 | 1.31 → 0.85% |
+| SH2-308 | 1.100 → 0.965 | 1.026 | 1.00/1.03/1.11 | 2.51 → 2.07% |
+| SH2-308G | 1.082 → 0.958 | 1.022 | 1.03/1.04/1.09 | 0.96 → 0.75% |
+| M45 | 1.089 → 0.977 | 1.007 | 1.20/1.02/1.04 | 0.83 → 0.65% |
+| ZTF | 1.087 → 0.965 | 0.968 | 0.99/1.09/1.20 | 0.94 → 0.71% |
+
+- FWHM 9 組有 8 組比 WBPP 細（0.938～0.977），IC405 1.007；剔除全部變少
+- 背景色偏（`bgshape.py`，跟 bilinear 比 |R−G|、|B−G| 的 p95）：最多多 0.3 個百分點（RedCat R−G 3.10 → 3.32%），門檻 0.5，全過
+- 熱像素（sharp／single-channel peaks）全部 ≤ WBPP；RedCat 熱像素 303 萬 → 63 萬，藍色雜訊 1.69 → 1.32
+- 分支內建的結果與研究時執行期替換的 rcd＋wb 幾乎相同（差 ≤0.002；Cygnus、RedCat 另外吃到 dark 配對與熱像素門檻的改善）
+- 單色資料沒有解馬賽克，不受影響
+
+**還沒解決**：
+- 紅或藍單色雜訊仍是 WBPP 的 1.1～1.3 倍（IC434／ZTF 藍、M45 紅、Cygnus／RedCat 藍），亮度雜訊與 WBPP 相同 → 可能是色版各自的剔除或權重，沒查
+- RedCat 冷像素 19.1／MP，WBPP 14.3（新量法；多在亮核心）
+- Cygnus 亮度雜訊仍多 6%：推測 WBPP 把兩組 dark（39 張）合成一份 master；另 1 張 gain 640 的 light 沒有 dark
+- APU Astro 的契約測試要加彩色合成資料

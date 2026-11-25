@@ -43,12 +43,12 @@ def test_bin_origin_gives_balanced_blocks(dx, dy):
         assert np.bincount(b, minlength=3).tolist() == [2, 5, 2]
 
 
-def test_bayer_uses_hamilton_adams():
-    """Bayer 用 Hamilton–Adams（0.5 起；0.4 以前是 bilinear），X-Trans 的改動不影響它。"""
-    from apu_photons.debayer import hamilton_adams
+def test_bayer_uses_rcd():
+    """Bayer 用 RCD（0.5 起；0.4 以前是 bilinear），X-Trans 的改動不影響它。"""
+    from apu_photons.debayer import rcd
     rng = np.random.default_rng(0)
     img = rng.normal(1000, 30, (40, 56)).astype(np.float32)
-    np.testing.assert_array_equal(demosaic(img, "RGGB"), hamilton_adams(img, "RGGB"))
+    np.testing.assert_array_equal(demosaic(img, "RGGB"), rcd(img, "RGGB"))
     assert not np.array_equal(demosaic(img, "RGGB"), bilinear(img, "RGGB"))
     assert cfa.bin_factor("RGGB") == 2 and cfa.bin_origin("RGGB") == (0, 0) and cfa.bin_factor(None) == 1
 

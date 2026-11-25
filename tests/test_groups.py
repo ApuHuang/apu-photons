@@ -291,3 +291,21 @@ def test_already_stacked_images_are_skipped(tmp_path):
     assert sum("疊好" in str(w) for w in warnings) == 1
     forced = ingest([light], [], kinds={str(light / "other_stack.fits"): "light"})
     assert next(f for f in forced.lights if f.name == "other_stack.fits").accepted
+
+
+def test_dark_prefers_more_frames_within_exposure_tolerance(tmp_path):
+    """曝光在容許範圍內（0.5%）的幾套 dark 都吻合時，張數多的優先（Cygnus Ring：300 秒的 light 以前配到 3 張的
+    300 秒 dark，沒用 8 張的 301 秒 dark）；溫度差超過一度時仍是溫度近的優先。"""
+    _lights(tmp_path / "LIGHT", "L", shifts=SHIFTS[:2])
+    _darks(tmp_path / "DARK", 300.0, n=3)
+    _darks(tmp_path / "DARK", 301.0, n=8)
+    warnings = []
+    p = ingest([tmp_path / "LIGHT", tmp_path / "DARK"], warnings)
+    (entry,) = p.calib_groups.values()
+    assert entry["dark"].startswith("dark 301s")
+    # 張數多的那套溫度差 2 度：溫度近的優先
+    _darks(tmp_path / "DARK2", 300.0, n=3)
+    _darks(tmp_path / "DARK2", 301.0, n=8, temp=-8.0)
+    p = ingest([tmp_path / "LIGHT", tmp_path / "DARK2"], warnings, temp_tolerance=3.0)
+    (entry,) = p.calib_groups.values()
+    assert entry["dark"].startswith("dark 300s")

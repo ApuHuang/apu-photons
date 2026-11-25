@@ -21,7 +21,7 @@ from .combine import GPU_PEAK_BYTES, clip_combine
 from .i18n import Msg
 from .imageio import cfa_masks, load_image, write_fits
 
-ALGO_VERSION = "calib-2"  # 2：熱像素改用局部中位數判斷
+ALGO_VERSION = "calib-3"  # 2：熱像素改用局部中位數判斷；3：master dark 的 σ 被量化低估時改用剔除極端值後的標準差
 HOT_SIGMA = 5.0
 # 熱像素：3×3（同色）內中心那格佔的比例；星點再小也會分到周圍（比照 APU Pick）
 HOT_CONCENTRATION = 0.7
@@ -35,6 +35,31 @@ def _mad_sigma(a: np.ndarray) -> float:
     a = a[np.isfinite(a)]
     med = np.median(a)
     return float(1.4826 * np.median(np.abs(a - med)))
+
+
+def _dark_sigma(resid: np.ndarray) -> float:
+    """master dark 殘差（減掉局部中位數）的雜訊 σ：一般用 MAD；MAD 被量化嚴重低估時，改用剔除 5σ 以外後的標準差。
+
+    整數的 RAW 用平均或中位數合成時，殘差大多剛好是 0 或幾個固定的值：MAD 會是 0 或嚴重低估
+    （RedCat 4、11 張的 master MAD＝0，19 張 MAD 0.31、實際標準差 1.62），門檻跟著變成 0，
+    302 秒的 master 標了 12.5% 的像素當熱像素、換成鄰近中位數，星點變胖、雜訊變大（2026-11-24 實拍）。
+    常態分布時兩者相同，所以 MAD 不到剔除後標準差的一半才換，冷卻 CMOS 的結果不變（MAD 照舊算，逐位元相同）。
+    剔除的範圍不小於量化間隔，σ 也至少是一個間隔（不然幾乎全是 0 的殘差又會把標準差算成 0）。"""
+    mad = _mad_sigma(resid)            # 跟以前同一個算法（同精度），不量化時結果逐位元相同
+    v = resid[np.isfinite(resid)].astype(np.float64).ravel()
+    if v.size == 0:
+        return mad
+    dev = np.abs(v - np.median(v))
+    nz = dev[dev > 0]
+    if nz.size == 0:
+        return mad
+    step = float(nz.min())             # 量化的間隔：剔除的範圍不小於它，不然標準差會一路縮成 0
+    s = float(v.std())
+    for _ in range(5):
+        kept = v[dev <= max(5 * s, step)]
+        s = float(kept.std())
+    # 量化到看不出雜訊時（幾乎全是 0），σ 至少算一個量化間隔：差一兩格不是熱像素
+    return mad if mad >= 0.5 * s else max(s, step)
 
 
 def _cache_key(kind: str, paths: list[Path], extra: dict) -> str:
@@ -191,7 +216,7 @@ def _prepared_master(path: Path, kind: str, log) -> np.ndarray:
 
 
 def hot_from_dark(dark: np.ndarray, bayer: str | None, be: Backend = CPU) -> np.ndarray:
-    """master dark 的熱像素：比同色鄰近像素的中位數高出 5σ。
+    """master dark 的熱像素：比同色鄰近像素的中位數高出 5σ（σ 見 `_dark_sigma`）。
 
     用局部中位數而不是整張的中位數：amp glow 那一側整片偏亮，但 dark 扣掉就沒了，不是壞像素
     （整張門檻在 QHY183M 上會把右側 17% 的像素標成壞像素）。中位數濾波有 GPU 時在顯示卡上做（結果相同）。"""
@@ -206,7 +231,7 @@ def hot_from_dark(dark: np.ndarray, bayer: str | None, be: Backend = CPU) -> np.
         else:
             med = median_filter(plane, size=5, mode="reflect")
         resid = plane - med
-        sig = _mad_sigma(resid[::3, ::3])
+        sig = _dark_sigma(resid[::3, ::3])
         bad[sy, sx] = resid > HOT_SIGMA * max(sig, 1e-6)
     return bad
 
@@ -321,7 +346,7 @@ def _hot_from_dark_xtrans(dark: np.ndarray, pattern: str) -> np.ndarray:
     p = cfa.period(pattern)
     for (py, px), plane, nb in _xtrans_neighbors(dark, pattern):
         resid = plane - np.median(nb, axis=0)
-        sig = _mad_sigma(resid[::3, ::3])
+        sig = _dark_sigma(resid[::3, ::3])
         bad[py::p, px::p] = resid > HOT_SIGMA * max(sig, 1e-6)
     return bad
 

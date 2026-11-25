@@ -17,6 +17,7 @@ from . import cfa
 from .backend import CPU, Backend
 from .combine import GPU_PEAK_BYTES, HIGH, LOW, OUT_OF_BOUNDS, clip_combine
 from .debayer import demosaic
+from .debayer import margin as debayer_margin
 from .i18n import Msg
 from .localnorm import eval_offset
 
@@ -35,7 +36,7 @@ class FrameJob:
     local: list | None = None         # local normalization：每通道一組多項式係數（參考座標），取代 offset
     distortion: dict | None = None    # 畸變修正（register.fit_distortion）；None = 只有 transform
     noise: float = 0.0                # 這張每個像素的背景雜訊（校正後的單位）；內插限幅的門檻用，0 = 從資料估
-    wb: tuple | None = None           # X-Trans 解馬賽克用的白平衡（紅、藍相對綠）；None = 不調整
+    wb: tuple | None = None           # 解馬賽克用的白平衡（紅、藍相對綠；Bayer 是星點白平衡、X-Trans 是相機的）；None = 不調整
 
     @property
     def margin(self) -> int:
@@ -82,7 +83,9 @@ def read_patch(job: FrameJob, cal: np.ndarray, r0: int, r1: int, width: int, pat
     """從校正後的 memmap 讀出這段需要的區域；不在影像內就回傳 None。pattern：輸出的 CFA 排列（這張沒有自己的排列時用）。"""
     inv = np.linalg.inv(job.transform)
     period = max(2, cfa.period(job.pattern(pattern)))
-    x0, y0, x1, y1 = _patch_bounds(inv, r0, r1, width, cal.shape, job.margin, period)
+    # 解馬賽克（RCD）用到周圍 ±10 px：多讀這麼多，分段才不會有接縫
+    x0, y0, x1, y1 = _patch_bounds(inv, r0, r1, width, cal.shape, job.margin + debayer_margin(job.pattern(pattern)),
+                                   period)
     if x1 - x0 < 4 or y1 - y0 < 4:
         return None
     return np.array(cal[y0:y1, x0:x1], np.float32), x0, y0

@@ -409,8 +409,21 @@ def _hours_apart(a: str | None, b: str | None) -> float:
     return abs((ta - tb).total_seconds()) / 3600.0 if ta and tb else 1e9
 
 
-def _rank(cands: list[CalibrationSet], want: dict, date: str | None, temp: float | None, tol: float):
-    """依必須相同的條件篩選；回傳（排好的候選, 只因溫度超出而落選的候選）。未知的條件算吻合，但排在後面。"""
+def _set_count(s: CalibrationSet) -> int:
+    """這套 dark 合成了幾張：原始檔是張數；做好的 master 看 NCOMBINE，沒寫的話當成很多（使用者特地做好的 master）。"""
+    if not s.is_master:
+        return len(s.frames)
+    n = _float(s.frames[0].header.get("NCOMBINE"))
+    return int(n) if n and n > 0 else 10 ** 6
+
+
+def _rank(cands: list[CalibrationSet], want: dict, date: str | None, temp: float | None, tol: float,
+          prefer_more: bool = False):
+    """依必須相同的條件篩選；回傳（排好的候選, 只因溫度超出而落選的候選）。未知的條件算吻合，但排在後面。
+
+    prefer_more（dark 用）：溫度差在同一度內時，張數多的優先，再看拍攝時間差。曝光在容許範圍內（0.5%）的幾套
+    都算吻合，以前只看溫度與時間，Cygnus Ring 的 300 秒 light 配到 9 張的 300 秒 dark、沒用 30 張的 301 秒 dark，
+    成品雜訊多 17%（2026-11-24 實拍）。"""
     ok, too_far = [], []
     for s in cands:
         c = s.conditions
@@ -440,8 +453,11 @@ def _rank(cands: list[CalibrationSet], want: dict, date: str | None, temp: float
             if dt > tol:
                 too_far.append(s)
                 continue
-        ok.append((unknown, dt, _hours_apart(date, c.get("date")), s.id, s))
-    ok.sort(key=lambda t: t[:4])
+        if prefer_more:
+            ok.append((unknown, round(dt), -_set_count(s), _hours_apart(date, c.get("date")), s.id, s))
+        else:
+            ok.append((unknown, dt, _hours_apart(date, c.get("date")), s.id, s))
+    ok.sort(key=lambda t: t[:-1])
     return [t[-1] for t in ok], too_far
 
 
@@ -543,7 +559,7 @@ def match_calibration(project: Project, warnings: list, temp_tolerance: float = 
         f = frames[0]
         base = {"camera": f.camera, "gain": f.gain, "offset": f.offset}
         dark_hit, dark_far = _rank(by_kind["dark"], {**base, "exptime": f.exposure}, f.date_obs, f.temp,
-                                   temp_tolerance)
+                                   temp_tolerance, prefer_more=True)
         temp_far.update(s.id for s in dark_far)
         bias_hit, _ = _rank(by_kind["bias"], base, f.date_obs, None, temp_tolerance)
         flat_want = {"camera": f.camera, "filter": filter_key(f.filter), "focal_mm": _focal(f),

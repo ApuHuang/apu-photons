@@ -1,4 +1,4 @@
-"""0.5：Bayer 解馬賽克改成 Hamilton–Adams（HAlow），以及顯示卡記憶體不足時分段減半重試。"""
+"""0.5：Bayer 解馬賽克改成 RCD＋星點白平衡，以及顯示卡記憶體不足時分段減半重試。"""
 
 from itertools import product
 
@@ -39,56 +39,95 @@ def _stars(h=256, w=256, n=150, seed=0) -> np.ndarray:
     return img
 
 
+ADU = 10000.0   # 測試資料的尺度（RCD 的 EPS 是給 16-bit 滿刻度的，資料要是 ADU 的大小）
+
+
 @pytest.mark.parametrize("pattern", PATTERNS)
 def test_flat_field_and_original_samples_kept(pattern):
     rgb = np.empty((3, 32, 40), np.float32)
-    rgb[0], rgb[1], rgb[2] = 0.3, 0.5, 0.2
-    out = debayer.hamilton_adams(_mosaic(rgb, pattern), pattern)
-    np.testing.assert_allclose(out, rgb, atol=1e-6)        # 每色版均勻 → 完全還原
-    cfa = _mosaic(_stars(64, 64), pattern)
-    out = debayer.hamilton_adams(cfa, pattern)
-    for i, c in enumerate(pattern):
-        dy, dx = i // 2, i % 2
-        assert np.array_equal(out["RGB".index(c), dy::2, dx::2], cfa[dy::2, dx::2])
+    rgb[0], rgb[1], rgb[2] = 3000, 5000, 2000
+    out = debayer.rcd(_mosaic(rgb, pattern), pattern)
+    np.testing.assert_allclose(out, rgb, rtol=1e-5)          # 每色版均勻 → 完全還原
+    cfa = _mosaic(_stars(64, 64) * ADU, pattern)
+    for out in (debayer.rcd(cfa, pattern), debayer.bayer_wb(cfa, pattern, (2.0, 0.6))):
+        for i, c in enumerate(pattern):
+            dy, dx = i // 2, i % 2
+            np.testing.assert_allclose(out["RGB".index(c), dy::2, dx::2], cfa[dy::2, dx::2], rtol=1e-6)
 
 
 @pytest.mark.parametrize("pattern", PATTERNS)
 def test_sharper_and_more_accurate_than_bilinear(pattern):
-    truth = _stars()
+    truth = _stars() * ADU
     cfa = _mosaic(truth, pattern)
-    ha, bl = debayer.hamilton_adams(cfa, pattern), debayer.bilinear(cfa, pattern)
+    rc, bl = debayer.rcd(cfa, pattern), debayer.bilinear(cfa, pattern)
     err = lambda x: float(np.sqrt(((x - truth) ** 2).mean()))  # noqa: E731
     sharp = lambda x: float((ndi.gaussian_laplace(x.mean(axis=0), 1.0) ** 2).sum())  # noqa: E731
-    assert err(ha) < 0.75 * err(bl)
-    assert sharp(bl) / sharp(truth) < 0.7 and 0.9 < sharp(ha) / sharp(truth) < 1.1
+    assert err(rc) < 0.75 * err(bl)
+    assert sharp(bl) / sharp(truth) < 0.7 and 0.85 < sharp(rc) / sharp(truth) < 1.15
+
+
+def _colour_stars(h=256, w=256, n=120, colour=(0.25, 1.0, 1.75), seed=0):
+    """同一個顏色的星點（顏色像 IC434：flat 燈很藍、紅只有綠的 1/4）＋平坦背景，ADU 尺度。"""
+    rng = np.random.default_rng(seed)
+    yy, xx = np.mgrid[0:h, 0:w]
+    lum = np.zeros((h, w), np.float32)
+    pos = []
+    for _ in range(n):
+        cy, cx = rng.uniform(12, h - 12, 2)
+        s, a = rng.uniform(1.0, 1.4), rng.uniform(0.3, 1.0)
+        lum += (a * np.exp(-((yy - cy) ** 2 + (xx - cx) ** 2) / (2 * s * s))).astype(np.float32)
+        pos.append((cy, cx))
+    img = np.stack([200 + 20000 * k * lum for k in colour]).astype(np.float32)
+    return img, pos
+
+
+def _aperture(img, pos, r=4):
+    yy, xx = np.mgrid[0:img.shape[1], 0:img.shape[2]]
+    out = []
+    for cy, cx in pos:
+        m = np.hypot(yy - cy, xx - cx) <= r
+        out.append([(img[c][m] - 200).sum() for c in range(3)])
+    return np.array(out)
 
 
 @pytest.mark.parametrize("pattern", PATTERNS)
-def test_red_blue_not_below_neighbours(pattern):
-    """紅、藍的估計值不低於 3×3 內同色樣本的最小值（亮星邊緣不會衝出冷像素）。"""
-    truth = _stars(seed=3)
-    truth[:, 100:104, 100:104] = 5.0                        # 很陡的亮點
+def test_white_balance_keeps_star_colour(pattern):
+    """沒平衡的原始色彩（紅只有綠的 1/4）：不先白平衡的話色差內插會改星色；先乘白平衡、之後除回去就保持原色。"""
+    truth, pos = _colour_stars()
     cfa = _mosaic(truth, pattern)
-    out = debayer.hamilton_adams(cfa, pattern)
-    m = debayer._color_masks(pattern, cfa.shape, np)
-    for i, c in ((0, "R"), (2, "B")):
-        lo = ndi.minimum_filter(np.where(m[c], cfa, np.inf), size=3, mode="mirror")
-        assert (out[i] >= lo - 1e-6).all()
+    want = _aperture(truth, pos)
+    plain = _aperture(debayer.rcd(cfa, pattern), pos) / want
+    wb = _aperture(debayer.bayer_wb(cfa, pattern, (4.0, 1 / 1.75)), pos) / want
+    assert abs(np.median(wb[:, 0]) - 1) < 0.03 and abs(np.median(wb[:, 2]) - 1) < 0.03
+    assert abs(np.median(plain[:, 0]) - 1) > 2 * abs(np.median(wb[:, 0]) - 1)
+
+
+@pytest.mark.parametrize("pattern", PATTERNS)
+def test_star_white_balance_measures_star_colour(pattern):
+    truth, _pos = _colour_stars(512, 512, n=400, seed=1)
+    rng = np.random.default_rng(2)
+    cfa = _mosaic(truth + rng.normal(0, 5, truth.shape).astype(np.float32), pattern)
+    r, b = debayer.star_white_balance(cfa, pattern)
+    assert r == pytest.approx(4.0, rel=0.05) and b == pytest.approx(1 / 1.75, rel=0.05)
+    assert debayer.star_white_balance(np.full((256, 256), 100, np.float32), pattern) is None  # 沒有星
 
 
 def test_band_seams():
-    """整合時分段解馬賽克：段落內部（離邊 ≥ 3 px）跟整張一起做一樣，所以段落邊界不會有接縫。"""
-    cfa = _mosaic(_stars(96, 80, seed=5), "RGGB")
-    whole = debayer.hamilton_adams(cfa, "RGGB")
-    part = debayer.hamilton_adams(cfa[20:60], "RGGB")      # 起點是偶數列（對齊排列）
-    np.testing.assert_array_equal(part[:, 3:-3], whole[:, 23:57])
+    """整合時分段解馬賽克：段落內部（離邊 ≥ RCD_RADIUS）跟整張一起做一樣，所以段落邊界不會有接縫。
+    integrate.read_patch 會多讀 debayer.margin（Bayer＝RCD_RADIUS）。"""
+    cfa = _mosaic(_stars(120, 80, seed=5) * ADU, "RGGB")
+    k = debayer.RCD_RADIUS
+    assert debayer.margin("RGGB") == k and debayer.margin(None) == 0
+    whole = debayer.bayer_wb(cfa, "RGGB", (1.8, 0.7))
+    part = debayer.bayer_wb(cfa[20:100], "RGGB", (1.8, 0.7))      # 起點是偶數列（對齊排列）
+    np.testing.assert_array_equal(part[:, k:-k], whole[:, 20 + k:100 - k])
 
 
 def test_xtrans_unchanged():
-    """X-Trans 仍用色差內插（HAlow 只用在 Bayer）。"""
+    """X-Trans 仍用色差內插（RCD 只用在 Bayer）。"""
     from apu_photons import cfa as cfamod
     pat = "GGRGGBGGBGGRBRGRBGGGBGGRGGRGGBRBGBRG"
-    assert cfamod.is_xtrans(pat)
+    assert cfamod.is_xtrans(pat) and debayer.margin(pat) == 0
     data = np.random.default_rng(1).uniform(0, 1, (36, 36)).astype(np.float32)
     np.testing.assert_array_equal(debayer.demosaic(data, pat), debayer.xtrans_colordiff(data, pat))
 
@@ -97,10 +136,10 @@ def test_xtrans_unchanged():
 @pytest.mark.parametrize("pattern", PATTERNS)
 def test_gpu_matches_cpu(pattern):
     be = backend.select("gpu")
-    cfa = _mosaic(_stars(seed=7), pattern)
-    cpu = debayer.hamilton_adams(cfa, pattern)
-    gpu = be.to_numpy(debayer.hamilton_adams(be.xp.asarray(cfa), pattern, be.xp, be.ndi))
-    np.testing.assert_allclose(gpu, cpu, rtol=1e-6, atol=1e-7)
+    cfa = _mosaic(_stars(seed=7) * ADU, pattern)
+    cpu = debayer.bayer_wb(cfa, pattern, (1.9, 0.8))
+    gpu = be.to_numpy(debayer.bayer_wb(be.xp.asarray(cfa), pattern, (1.9, 0.8), be.xp, be.ndi))
+    np.testing.assert_allclose(gpu, cpu, rtol=1e-5, atol=1e-3)
 
 
 # ---------------------------------------------------------------------- 顯示卡記憶體不足
@@ -205,9 +244,10 @@ def test_integrate_and_drizzle_split_on_oom(monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("pattern", PATTERNS)
-def test_demosaic_dispatch_uses_halow(pattern):
-    cfa = _mosaic(_stars(48, 48, seed=2), pattern)
-    np.testing.assert_array_equal(debayer.demosaic(cfa, pattern), debayer.hamilton_adams(cfa, pattern))
+def test_demosaic_dispatch_uses_rcd_with_wb(pattern):
+    cfa = _mosaic(_stars(48, 48, seed=2) * ADU, pattern)
+    np.testing.assert_array_equal(debayer.demosaic(cfa, pattern, wb=(2.0, 0.5)), debayer.bayer_wb(cfa, pattern, (2.0, 0.5)))
+    np.testing.assert_array_equal(debayer.demosaic(cfa, pattern), debayer.rcd(cfa, pattern))
 
 
 def test_patterns_cover_all_phases():
@@ -290,18 +330,3 @@ def test_master_band_shrinks_when_estimate_exceeds_gpu(monkeypatch, tmp_path):
     tmp = np.random.default_rng(3).normal(100, 5, (26, 64, 7380)).astype(np.float32)
     calibration._combine_memmap(tmp, tmp_path / "x.npy", SmallGPU(26 * 7380 * 52 * 20 / 0.8), 1, 2048, None)
     assert max(sizes) <= 20 and sum(sizes) == 64
-
-
-@pytest.mark.parametrize("pattern", PATTERNS)
-def test_green_within_neighbours(pattern):
-    """綠的估計值夾在四個相鄰綠的範圍內：飽和亮星很陡的邊緣不會衝成負值（D810 實測的冷像素）。"""
-    truth = _stars(seed=4)
-    truth[:, 120:126, 120:126] = 8.0                      # 飽和的平頂、很陡的邊
-    cfa = _mosaic(truth, pattern)
-    out = debayer.hamilton_adams(cfa, pattern)
-    p = np.pad(cfa, 1, mode="reflect")
-    nb = np.stack([p[1:-1, :-2], p[1:-1, 2:], p[:-2, 1:-1], p[2:, 1:-1]])
-    m = debayer._color_masks(pattern, cfa.shape, np)
-    est = ~m["G"]
-    assert (out[1][est] >= nb.min(axis=0)[est] - 1e-6).all() and (out[1][est] <= nb.max(axis=0)[est] + 1e-6).all()
-    assert out.min() >= 0

@@ -190,3 +190,15 @@ def test_binned_noise_sees_through_interpolation_smoothing():
     bm.compare(ref, cand, (H, W))
     assert cand.report.noise_ratio < 0.75
     assert cand.report.noise_binned_ratio == pytest.approx(1.0, abs=0.1)
+
+
+def test_no_cold_pixels_along_invalid_edge():
+    """左邊一條沒有資料（疊圖覆蓋不到，填 0）、天空比整張的中位數暗：有效範圍邊上不能多出一排冷像素
+    （以前背景模型在那裡被拉向整張的中位數；RedCat 實拍約 700 個，2026-11-24）。"""
+    img = _field(seed=4)
+    xx = np.arange(W, dtype=np.float32)[None, None, :]
+    img = img + 60.0 * (xx / W)                 # 天空左暗右亮
+    img[:, :, :170] = 0                         # 左邊 170 行沒資料
+    rep = bm.measure(img, "edge", trail=False).report
+    cold_x = [x for x, _y, _c, _s in rep.examples["cold"]]
+    assert rep.cold_per_mp < 2.0 and not any(150 < x < 220 for x in cold_x)
