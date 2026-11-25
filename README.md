@@ -5,8 +5,9 @@ Astrophotography Photons Utility：天文攝影的校正、對齊、疊圖。免
 工作流：**[APU Pick](https://github.com/ApuHuang/apu-pick)**（挑片）→ **APU Photons**（疊圖）→
 **[APU Processing](https://github.com/ApuHuang/apu-processing)**（後製），同屬 APU Astro 系列。
 
-目前版本 **0.4.1**：light 與 dark、flat、bias 整包加入，自動分類、自動配對校正檔；多個濾鏡一次疊完，彼此像素對齊；
-彩色相機用 CFA Drizzle；有 NVIDIA 顯示卡自動用 GPU 加速。0.4 新增：支援富士 X-Trans 相機的 RAW。設計規格見 [SPEC.md](SPEC.md)。
+目前版本 **0.5.0**：light 與 dark、flat、bias 整包加入，自動分類、自動配對校正檔；多個濾鏡一次疊完，彼此像素對齊；
+彩色相機用 CFA Drizzle；有 NVIDIA 顯示卡自動用 GPU 加速。0.4 新增：支援富士 X-Trans 相機的 RAW。
+0.5 新增：彩色相機的一般疊圖星點更細（解馬賽克改 RCD＋白平衡）、dark 優先用張數多的一組、右側面板可拖曳調寬、每個選項有滑鼠停留說明。設計規格見 [SPEC.md](SPEC.md)。
 
 ## 下載與安裝
 
@@ -54,8 +55,8 @@ Astrophotography Photons Utility：天文攝影的校正、對齊、疊圖。免
 | Stage | 內容 |
 |---|---|
 | 0 Ingest | FITS 與相機 RAW（2×2 Bayer、富士 6×6 X-Trans）；輸入是檔案，類型依 `IMAGETYP`、檔名、資料夾名稱判斷；已經疊好的成品（Seestar 的 `Stacked_*.fit` 等）自動跳過；分光學系統（相機＋焦距）、濾鏡（大小寫與空白自動歸併）、觀測夜；讀 APU Pick sidecar |
-| 1 Master | 校正檔依條件分套，自動配對：dark（相機、增益、offset、曝光、溫度 ±2°C）、bias、flat（濾鏡、同一晚）、flat-dark；做好的 master 直接用；winsorized sigma clip 整合（GPU 或多行程），快取 |
-| 2 校正 | 在 CFA 原始資料上校正；flat 各色分別正規化；熱像素（master dark 的局部偵測 + 單張集中度偵測）與冷像素修正 |
+| 1 Master | 校正檔依條件分套，自動配對：dark（相機、增益、offset、曝光、溫度 ±2°C；好幾組都吻合時優先張數多的）、bias、flat（濾鏡、同一晚）、flat-dark；做好的 master 直接用；winsorized sigma clip 整合（GPU 或多行程），快取 |
+| 2 校正 | 在 CFA 原始資料上校正；flat 各色分別正規化；熱像素（master dark 的局部偵測 + 單張集中度偵測）與冷像素修正；Bayer 解馬賽克用 RCD，前後乘除每張的星點白平衡（星色不變）|
 | 3 對齊 | 星點偵測（CFA 用 super-pixel）、三角形配對 + RANSAC 相似變換、中天翻轉；可選畸變修正（相似變換之外再加低階多項式）；每個對齊組一張參考 frame，組內各濾鏡都對齊到它；縮放不合理或與參考重疊太少的判為對齊失敗 |
 | 4 正規化 | 整合組內，以配對星點的亮度比當 scale、背景中位數當 offset；可選「局部正規化」：offset 改成平滑的面，各張的光害梯度對齊到參考 frame |
 | 5 權重 | SNR² / FWHM²（SNR 以正規化後的雜訊計）；APU Pick 的 reject 當篩選；權重算不出來的 frame 排除 |
@@ -148,6 +149,7 @@ Windows 版也可以由雲端 Windows 打包（`.github/workflows/build-windows.
 壞 frame（權重算不出來、對齊到別處）不拖垮 master、master 校正檔多行程與 GPU 結果一致、局部正規化對齊各張的梯度；
 0.3 另有快取管理與磁碟空間檢查、新版本提醒、內插限幅、畸變修正、同名檔的參考 frame。
 0.4 另有富士 X-Trans（排列、解馬賽克與白平衡、熱像素、找星、Drizzle）與畫質評測工具。
+0.5 另有 RCD 分段結果相同、白平衡不改星色、dark 張數優先、量化資料的熱像素門檻、每個選項都有說明。
 
 程式碼檢查：`.venv\Scripts\python -m ruff check .`。推上 master 時雲端會自動跑 ruff 與核心測試。
 
@@ -166,6 +168,8 @@ Free and open source (MIT); the interface is available in English and Traditiona
 - New in 0.3: update reminder, cache clearing and disk space checks, no dark rings around bright stars,
   optional distortion correction, faster Drizzle
 - New in 0.4: Fujifilm X-Trans RAW support
+- New in 0.5: sharper stars from colour cameras (RCD debayering with white balance), darks with more frames
+  preferred, a resizable side panel and hover help for every option
 
 **Download** the latest version from [Releases](https://github.com/ApuHuang/apu-photons/releases/latest)
 (Windows 10 / 11 64-bit, Mac Apple silicon and Intel) — no Python needed. On Windows, unzip and run `APUPhotons.exe`

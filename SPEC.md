@@ -934,7 +934,7 @@ APU Astro Studio 的契約測試在雲端 macOS（ARM）與 Windows（x86）疊�
 跨平台（ARM 對 x86）不可能逐位元相同：Background2D 的 sigma clipping 與 FWHM 疊代（收斂門檻 1e-3）會把浮點最後幾位的差
 放大到背景、FWHM 相對 5e-4～1e-3，master 星核最大差約峰值的 1e-3；離散的決定（參考張、配對星數、排除像素數）兩邊相同。
 
-### 10.14 RCD＋白平衡解馬賽克、dark 配對、熱像素門檻（2026-11-24～25，分支 `halow-gpu`，未發版）
+### 10.14 0.5.0：RCD＋白平衡解馬賽克、dark 配對、熱像素門檻（2026-11-24～25）
 
 起因：彩色資料一般疊圖 FWHM 是 PixInsight WBPP 的 1.054～1.150 倍，單色只有 1.022 倍 → 主因是 bilinear 解馬賽克。
 研究紀錄（9 組實拍、71＋9 次疊圖）在 `D:\Astro\Photons_research\RESULTS_2026-11-22.md`。
