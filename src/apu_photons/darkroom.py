@@ -44,6 +44,7 @@ class Darkroom:
     top_bar_height = 48
     status_bar_height = 28
     panel_width = 320
+    panel_max = 760          # 右側面板拖曳調寬的上限（英文版字比較長；同 APU Astro Studio）
 
 
 
@@ -91,21 +92,38 @@ class Fonts:
 # ---------------------------------------------------------------------- 元件
 
 
+TOOLTIP_DELAY_MS = 1000   # 滑鼠停多久才顯示說明（同 APU Astro Studio；太快的話移過去時一直跳出來很吵）
+
+
 class Tooltip:
-    """滑鼠停一下才出現的說明，對應 APU Astro 按鈕的 .help。"""
+    """滑鼠停一下才出現的說明，對應 APU Astro 按鈕的 .help。
+    可以掛在整列（Frame）上：滑鼠在列裡的子元件之間移動時說明不會消失。"""
 
     def __init__(self, widget: tk.Widget, text: str, app: "PhotonsView"):
         self.widget, self.text, self.app = widget, text, app
         self._job: str | None = None
         self._tip: tk.Toplevel | None = None
         widget.bind("<Enter>", self._schedule, add="+")
-        widget.bind("<Leave>", self._hide, add="+")
+        widget.bind("<Leave>", self._leave, add="+")
         widget.bind("<ButtonPress>", self._hide, add="+")
 
     def _schedule(self, _event: object = None) -> None:
-        self._job = self.widget.after(600, self._show)
+        if self._job is None and self._tip is None:
+            self._job = self.widget.after(TOOLTIP_DELAY_MS, self._show)
+
+    def _inside(self, x_root: int, y_root: int) -> bool:
+        try:
+            w = self.widget.winfo_containing(x_root, y_root)
+        except (tk.TclError, KeyError):
+            return False
+        return w is not None and (w is self.widget or str(w).startswith(str(self.widget) + "."))
+
+    def _leave(self, event: tk.Event) -> None:
+        if not self._inside(event.x_root, event.y_root):  # 移到列裡的子元件不算離開
+            self._hide()
 
     def _show(self) -> None:
+        self._job = None
         if not self.widget.winfo_exists():
             return
         D = Darkroom

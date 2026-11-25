@@ -225,7 +225,7 @@ class PhotonsView(tk.Frame):
         body = tk.Frame(self, bg=Darkroom.canvas)
         body.pack(fill="both", expand=True)
         self._build_panel(body)
-        tk.Frame(body, bg=Darkroom.separator, width=1).pack(side="right", fill="y")
+        self._build_panel_handle(body)
         self._build_canvas_area(body)
         self._tag_widgets(self)
 
@@ -313,11 +313,55 @@ class PhotonsView(tk.Frame):
         tk.Label(bar, textvariable=self.status_var, font=self.fonts.small, fg=D.secondary, bg=D.chrome,
                  anchor="w").pack(side="left", fill="x", expand=True, padx=self.px(8))
 
+    def _panel_width(self) -> float:
+        """右側面板寬度（未乘縮放），拖曳調整過的記在設定檔 panel_width。"""
+        D = Darkroom
+        try:
+            w = float(load_settings().get("panel_width", D.panel_width))
+        except (TypeError, ValueError):
+            w = D.panel_width
+        return max(D.panel_width, min(D.panel_max, w))
+
+    def set_panel_width(self, width: float, save: bool = True) -> None:
+        D = Darkroom
+        width = max(D.panel_width, min(D.panel_max, float(width)))
+        self.panel_outer.configure(width=self.px(width))
+        self.target_hint.configure(wraplength=self.px(width - 40))
+        if save:
+            save_settings(panel_width=round(width))
+
+    def _build_panel_handle(self, body: tk.Frame) -> None:
+        """面板左邊的分隔線，可以拖曳調整面板寬度（同 APU Astro Studio 的 side_splitter）。"""
+        D = Darkroom
+        handle = tk.Frame(body, bg=D.chrome, width=self.px(5), cursor="sb_h_double_arrow")
+        handle.pack(side="right", fill="y")
+        line = tk.Frame(handle, bg=D.separator, width=1)
+        line.place(relx=1.0, x=-1, rely=0, relheight=1)
+        state = {"width": self._panel_width()}
+
+        def drag(e: tk.Event) -> None:
+            right = self.panel_outer.winfo_rootx() + self.panel_outer.winfo_width()
+            # 至少留 400 px 給左邊的分頁
+            room = (body.winfo_width() - self.px(400)) / self._scale
+            state["width"] = min((right - e.x_root) / self._scale, max(D.panel_width, room))
+            self.set_panel_width(state["width"], save=False)
+
+        handle.bind("<B1-Motion>", drag)
+        handle.bind("<ButtonRelease-1>", lambda _e: self.set_panel_width(state["width"]))
+        handle.bind("<Enter>", lambda _e: handle.configure(bg=D.separator))
+        handle.bind("<Leave>", lambda _e: handle.configure(bg=D.chrome))
+        self.panel_handle = handle
+
+    def _tip(self, widget: tk.Widget, key: str) -> None:
+        """選項的滑鼠停留說明：做什麼、調太多或太少的反效果（gui.tip.*）。"""
+        Tooltip(widget, tr(f"gui.tip.{key}"), self)
+
     def _build_panel(self, body: tk.Frame) -> None:
         D = Darkroom
-        outer = tk.Frame(body, bg=D.panel, width=self.px(D.panel_width))
+        outer = tk.Frame(body, bg=D.panel, width=self.px(self._panel_width()))
         outer.pack(side="right", fill="y")
         outer.pack_propagate(False)
+        self.panel_outer = outer
         canvas = tk.Canvas(outer, bg=D.panel, highlightthickness=0, bd=0)
         scrollbar = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview, style="Dark.Vertical.TScrollbar")
         canvas.configure(yscrollcommand=scrollbar.set)
@@ -348,30 +392,37 @@ class PhotonsView(tk.Frame):
         self.cal_summary = tk.Label(group.body, font=self.fonts.small, fg=D.label, bg=D.panel, anchor="w",
                                     justify="left")
         self.cal_summary.pack(fill="x", pady=(0, self.px(6)))
-        ParameterSlider(group.body, self, tr("gui.slider.temp_tol"), self.temp_tol_var, 0.5, 10,
-                        lambda v: f"±{v:.1f}°C", 0.5).pack(fill="x", pady=(0, self.px(6)))
-        ParameterToggle(group.body, self, tr("gui.toggle.split_nights"), self.split_nights_var).pack(
-            fill="x", pady=self.px(2))
-        ParameterToggle(group.body, self, tr("gui.toggle.flat_any_night"), self.flat_any_night_var).pack(
-            fill="x", pady=self.px(2))
+        w = ParameterSlider(group.body, self, tr("gui.slider.temp_tol"), self.temp_tol_var, 0.5, 10,
+                            lambda v: f"±{v:.1f}°C", 0.5)
+        w.pack(fill="x", pady=(0, self.px(6)))
+        self._tip(w, "temp_tol")
+        w = ParameterToggle(group.body, self, tr("gui.toggle.split_nights"), self.split_nights_var)
+        w.pack(fill="x", pady=self.px(2))
+        self._tip(w, "split_nights")
+        w = ParameterToggle(group.body, self, tr("gui.toggle.flat_any_night"), self.flat_any_night_var)
+        w.pack(fill="x", pady=self.px(2))
+        self._tip(w, "flat_any_night")
         self.cal_btn = ttk.Button(group.body, text=tr("gui.btn.show_calibration"), style="Dark.TButton",
                                   command=lambda: self.notebook.select(1))
         self.cal_btn.pack(anchor="w", pady=(self.px(6), 0))
 
         group = PanelGroup(panel, self, "integration", tr("gui.group.integration"), tr("gui.group.integration.info"))
-        Segmented(group.body, self, [("winsorized", "Winsorized"), ("sigma", "Sigma"),
-                                     ("average", tr("gui.rej.average")), ("median", tr("gui.rej.median"))],
-                  self.rejection_var, stretch=True).pack(fill="x", pady=(0, self.px(8)))
+        w = Segmented(group.body, self, [("winsorized", "Winsorized"), ("sigma", "Sigma"),
+                                         ("average", tr("gui.rej.average")), ("median", tr("gui.rej.median"))],
+                      self.rejection_var, stretch=True)
+        w.pack(fill="x", pady=(0, self.px(8)))
+        self._tip(w, "rejection")
         self.low_slider = ParameterSlider(group.body, self, tr("gui.slider.low"), self.low_var, 1.5, 8, sec, 0.1)
         self.low_slider.pack(fill="x", pady=(0, self.px(4)))
+        self._tip(self.low_slider, "low")
         self.high_slider = ParameterSlider(group.body, self, tr("gui.slider.high"), self.high_var, 1.5, 8, sec, 0.1)
         self.high_slider.pack(fill="x", pady=(0, self.px(6)))
-        ParameterToggle(group.body, self, tr("gui.toggle.weights"), self.weights_var).pack(fill="x", pady=self.px(2))
-        ParameterToggle(group.body, self, tr("gui.toggle.local_norm"), self.local_norm_var).pack(
-            fill="x", pady=self.px(2))
-        ParameterToggle(group.body, self, tr("gui.toggle.distortion"), self.distortion_var).pack(
-            fill="x", pady=self.px(2))
-        ParameterToggle(group.body, self, tr("gui.toggle.clamp"), self.clamp_var).pack(fill="x", pady=self.px(2))
+        self._tip(self.high_slider, "high")
+        for key, var in (("weights", self.weights_var), ("local_norm", self.local_norm_var),
+                         ("distortion", self.distortion_var), ("clamp", self.clamp_var)):
+            w = ParameterToggle(group.body, self, tr(f"gui.toggle.{key}"), var)
+            w.pack(fill="x", pady=self.px(2))
+            self._tip(w, key)
 
         group = PanelGroup(panel, self, "output", tr("gui.group.output"), tr("gui.group.output.info"))
         self.align_row = tk.Frame(group.body, bg=D.panel)
@@ -381,41 +432,56 @@ class PhotonsView(tk.Frame):
                                         font=self.fonts.small)
         self.align_combo.pack(fill="x", pady=(self.px(3), self.px(8)))
         self.align_combo.bind("<<ComboboxSelected>>", self._align_combo_selected)
+        self._tip(self.align_row, "apply_to")
         self.align_anchor = tk.Frame(group.body, bg=D.panel)
         self.align_anchor.pack(fill="x")
-        tk.Label(group.body, text=tr("gui.output.scale"), font=self.fonts.small, fg=D.secondary,
+        scale_row = tk.Frame(group.body, bg=D.panel)
+        scale_row.pack(fill="x")
+        tk.Label(scale_row, text=tr("gui.output.scale"), font=self.fonts.small, fg=D.secondary,
                  bg=D.panel).pack(anchor="w")
-        Segmented(group.body, self, [("0.5", "0.5×"), ("1", "1×"), ("2", "2×")], self.scale_var,
+        Segmented(scale_row, self, [("0.5", "0.5×"), ("1", "1×"), ("2", "2×")], self.scale_var,
                   stretch=True).pack(fill="x", pady=(self.px(3), self.px(8)))
+        self._tip(scale_row, "scale")
         self.drizzle_toggle = ParameterToggle(group.body, self, tr("gui.toggle.drizzle"), self.drizzle_var)
         self.drizzle_toggle.pack(fill="x", pady=self.px(2))
+        self._tip(self.drizzle_toggle, "drizzle")
         self.pixfrac_slider = ParameterSlider(group.body, self, tr("gui.slider.pixfrac"), self.pixfrac_var, 0.5, 1.0,
                                               lambda v: f"{v:.2f}", 0.05)
         self.pixfrac_slider.pack(fill="x", pady=(self.px(4), self.px(4)))
+        self._tip(self.pixfrac_slider, "pixfrac")
         self.fill_toggle = ParameterToggle(group.body, self, tr("gui.toggle.fill_holes"), self.fill_holes_var)
         self.fill_toggle.pack(fill="x", pady=self.px(2))
-        ParameterToggle(group.body, self, tr("gui.toggle.crop"), self.crop_var).pack(fill="x", pady=self.px(2))
+        self._tip(self.fill_toggle, "fill_holes")
+        w = ParameterToggle(group.body, self, tr("gui.toggle.crop"), self.crop_var)
+        w.pack(fill="x", pady=self.px(2))
+        self._tip(w, "crop")
         self.cov_slider = ParameterSlider(group.body, self, tr("gui.slider.min_coverage"), self.min_cov_var, 0.5, 1.0,
                                           lambda v: f"{v:.0%}", 0.05)
         self.cov_slider.pack(fill="x", pady=(self.px(4), self.px(4)))
+        self._tip(self.cov_slider, "min_coverage")
         self.merge_frame = tk.Frame(group.body, bg=D.panel)
         self.merge_frame.pack(fill="x")
         self.merge_toggle = ParameterToggle(self.merge_frame, self, tr("gui.toggle.merge"), self.merge_var)
+        self._tip(self.merge_toggle, "merge")
         self.grid_row = tk.Frame(self.merge_frame, bg=D.panel)
         tk.Label(self.grid_row, text=tr("gui.output.grid"), font=self.fonts.small, fg=D.secondary,
                  bg=D.panel).pack(anchor="w")
         self.grid_combo = ttk.Combobox(self.grid_row, state="readonly", style="Dark.TCombobox", font=self.fonts.small,
                                        textvariable=self.grid_var)
         self.grid_combo.pack(fill="x", pady=(self.px(3), 0))
-        ParameterToggle(group.body, self, tr("gui.toggle.dual_band"), self.dual_band_var).pack(
-            fill="x", pady=self.px(2))
+        self._tip(self.grid_row, "grid")
+        w = ParameterToggle(group.body, self, tr("gui.toggle.dual_band"), self.dual_band_var)
+        w.pack(fill="x", pady=self.px(2))
+        self._tip(w, "dual_band")
         row = tk.Frame(group.body, bg=D.panel)
         row.pack(fill="x", pady=(self.px(6), 0))
         tk.Label(row, text=tr("gui.output.bits"), font=self.fonts.ui, fg=D.label, bg=D.panel).pack(side="left")
         Segmented(row, self, [("32", "32-bit"), ("16", "16-bit")], self.bits_var).pack(side="right")
-        tk.Label(group.body, text=tr("gui.output.target"), font=self.fonts.small, fg=D.secondary,
-                 bg=D.panel, justify="left", wraplength=self.px(D.panel_width - 40)
-                 ).pack(anchor="w", pady=(self.px(10), 0))
+        self._tip(row, "bits")
+        self.target_hint = tk.Label(group.body, text=tr("gui.output.target"), font=self.fonts.small, fg=D.secondary,
+                                    bg=D.panel, justify="left", wraplength=self.px(self._panel_width() - 40))
+        self.target_hint.pack(anchor="w", pady=(self.px(10), 0))
+        self._tip(self.target_hint, "target")
         self.target_entry = ttk.Entry(group.body, textvariable=self.target_var, style="Dark.TEntry",
                                       font=self.fonts.ui)
         self.target_entry.pack(fill="x", pady=(self.px(3), 0))
@@ -445,14 +511,16 @@ class PhotonsView(tk.Frame):
         group = PanelGroup(panel, self, "performance", tr("gui.group.performance"), tr("gui.group.performance.info"))
         self.gpu_toggle = ParameterToggle(group.body, self, tr("gui.toggle.gpu"), self.gpu_var)
         self.gpu_toggle.pack(fill="x", pady=self.px(2))
+        self._tip(self.gpu_toggle, "gpu")
         self.gpu_label = tk.Label(group.body, font=self.fonts.small, fg=D.secondary, bg=D.panel, anchor="w")
         self.gpu_label.pack(fill="x", pady=(0, self.px(6)))
-        ParameterSlider(group.body, self, tr("gui.slider.workers"), self.workers_var, 1,
-                        max(2, os.cpu_count() or 2), lambda v: f"{v:.0f}").pack(fill="x", pady=(0, self.px(4)))
-        ParameterSlider(group.body, self, tr("gui.slider.memory"), self.memory_var, 1, 32,
-                        lambda v: f"{v:.0f} GB").pack(fill="x", pady=(0, self.px(4)))
-        ParameterSlider(group.body, self, tr("gui.slider.trial"), self.preview_n_var, 5, 60,
-                        lambda v: tr("gui.value.frames", n=int(v))).pack(fill="x")
+        for key, var, lo, hi, fmt in (
+                ("workers", self.workers_var, 1, max(2, os.cpu_count() or 2), lambda v: f"{v:.0f}"),
+                ("memory", self.memory_var, 1, 32, lambda v: f"{v:.0f} GB"),
+                ("trial", self.preview_n_var, 5, 60, lambda v: tr("gui.value.frames", n=int(v)))):
+            w = ParameterSlider(group.body, self, tr(f"gui.slider.{key}"), var, lo, hi, fmt)
+            w.pack(fill="x", pady=(0, self.px(4)))
+            self._tip(w, key)
 
     def _scrolled(self, parent: tk.Misc, tree: ttk.Treeview) -> None:
         """清單加上直、橫捲軸（欄位比視窗寬時可以往右捲）。"""

@@ -375,3 +375,41 @@ def test_update_badge_shows_only_for_a_newer_version(app, monkeypatch):
     assert app.update_badge.winfo_manager() == "" and not gui.update.enabled()
     app.update_check_var.set(True)                                      # 再打開：一天內用存起來的結果，不連網
     assert app.update_info.version == "99.0.0" and fetched == []
+
+
+def test_every_option_has_a_tip(tk_root, tmp_path, monkeypatch):
+    """右側每個選項都有停留說明（中英文），說明表也沒有用不到的鍵。"""
+    monkeypatch.setenv("APU_PHOTONS_SETTINGS", str(tmp_path / "settings.json"))
+    used: list[str] = []
+    original = gui.PhotonsView._tip
+
+    def record(self, widget, key):
+        used.append(key)
+        original(self, widget, key)
+
+    monkeypatch.setattr(gui.PhotonsView, "_tip", record)
+    a = gui.PhotonsView(tk_root, tk_root)
+    try:
+        assert len(used) == len(set(used)) >= 20
+        tips = {k.removeprefix("gui.tip.") for k in _ZH if k.startswith("gui.tip.")}
+        assert set(used) == tips
+        for key in tips:
+            assert "\n" in _ZH[f"gui.tip.{key}"] or key in ("apply_to", "grid", "target")  # 效果＋反效果兩句
+    finally:
+        a.close()
+        a.destroy()
+        gc.collect()
+
+
+def test_panel_width_is_draggable_and_remembered(app):
+    from apu_photons.darkroom import Darkroom
+    from apu_photons.settings import load_settings
+    assert app._panel_width() == Darkroom.panel_width
+    app.set_panel_width(500)
+    assert load_settings()["panel_width"] == 500 and app._panel_width() == 500
+    app.update_idletasks()
+    assert int(app.panel_outer.cget("width")) == app.px(500)
+    app.set_panel_width(5000)
+    assert app._panel_width() == Darkroom.panel_max
+    app.set_panel_width(10)
+    assert app._panel_width() == Darkroom.panel_width

@@ -681,7 +681,7 @@ _ZH.update({
     'gui.cal.unused_sets': '{n} 套校正檔沒有用到',
     'gui.btn.show_calibration': '檢視校正配對',
     'gui.slider.temp_tol': 'Dark 溫度容許差距',
-    'gui.group.calibration.info': '校正檔與 light 一起加入，依類型與條件自動配對：dark 依相機、增益、offset、曝光、溫度；bias 依相機、增益、offset；flat 依相機、光學系統、濾鏡與同一個觀測夜。配對結果在「校正」分頁，可以逐組改。\n\n別晚的 flat 預設不會自動代用：某晚沒有 flat 時，在「校正」分頁逐組選要不要用別晚的，或打開「沒有 flat 時用最近一晚的」一次套用到所有缺 flat 的組。做好的 master（檔名有 master，或那一套只有一張）直接使用。\n\nDark 已含偏壓，有 dark 時不需要 bias。所有校正都在解馬賽克之前的原始資料上進行。',
+    'gui.group.calibration.info': '校正檔與 light 一起加入，依類型與條件自動配對：dark 依相機、增益、offset、曝光、溫度（符合的有好幾組時，優先用溫度最接近、張數最多的）；bias 依相機、增益、offset；flat 依相機、光學系統、濾鏡與同一個觀測夜。配對結果在「校正」分頁，可以逐組改。\n\n別晚的 flat 預設不會自動代用：某晚沒有 flat 時，在「校正」分頁逐組選要不要用別晚的，或打開「沒有 flat 時用最近一晚的」一次套用到所有缺 flat 的組。做好的 master（檔名有 master，或那一套只有一張）直接使用。\n\nDark 已含偏壓，有 dark 時不需要 bias。所有校正都在解馬賽克之前的原始資料上進行。',
     'gui.output.apply_to': '設定套用到',
     'gui.output.all_align': '所有對齊組（預設）',
     'gui.toggle.merge': '合併不同光學系統',
@@ -770,7 +770,7 @@ _EN.update({
     'gui.cal.unused_sets': '{n} calibration sets are not used',
     'gui.btn.show_calibration': 'Show Calibration Matches',
     'gui.slider.temp_tol': 'Dark Temperature Tolerance',
-    'gui.group.calibration.info': 'Add calibration frames together with the lights; they are matched by type and conditions: darks by camera, gain, offset, exposure and temperature; bias by camera, gain and offset; flats by camera, optical train, filter and the same night. The matches are in the Calibration tab and can be changed per group.\n\nBy default flats from another night are not used automatically: when a night has no flat, choose per group in the Calibration tab, or turn on Use Nearest Night\'s Flat for every group without one. Prepared masters ("master" in the name, or the only frame of its set) are used as is.\n\nDarks include the bias, so bias is not needed with darks. All calibration happens on the raw CFA data, before debayering.',
+    'gui.group.calibration.info': 'Add calibration frames together with the lights; they are matched by type and conditions: darks by camera, gain, offset, exposure and temperature (when several sets fit, the closest temperature with the most frames wins); bias by camera, gain and offset; flats by camera, optical train, filter and the same night. The matches are in the Calibration tab and can be changed per group.\n\nBy default flats from another night are not used automatically: when a night has no flat, choose per group in the Calibration tab, or turn on Use Nearest Night\'s Flat for every group without one. Prepared masters ("master" in the name, or the only frame of its set) are used as is.\n\nDarks include the bias, so bias is not needed with darks. All calibration happens on the raw CFA data, before debayering.',
     'gui.output.apply_to': 'Settings apply to',
     'gui.output.all_align': 'All align groups (default)',
     'gui.toggle.merge': 'Merge Optical Trains',
@@ -885,7 +885,7 @@ _ZH.update({
     'msg.advice.cloud': '{group}：{n} 張星點明顯變暗（可能是雲或霧）：{files}。權重已自動降低，建議排除這些片',
     'msg.advice.trail': '{group}：{n} 張有衛星或飛機軌跡，已經剔除，不用處理：{files}',
     'msg.advice.suspicious': '{group}：{n} 張剔除像素特別多（可能有衛星、飛機或雲）：{files}',
-    'msg.advice.drizzle_osc': '{group}：{n} 張、每張之間有位移，適合 Drizzle；彩色相機開 Drizzle 1× 就能避開解馬賽克造成的模糊',
+    'msg.advice.drizzle_osc': '{group}：{n} 張、每張之間有位移，適合 Drizzle；彩色相機也可以試 Drizzle 1×（不解馬賽克）',
     'msg.advice.crop': '{group}：每張之間位移大，裁切後只剩原本的 {pct:.0f}%（至少 {cov:.0f}% 的張數涵蓋的範圍）；'
                        '想保留更大的範圍可以調低「裁切的覆蓋門檻」，邊緣的雜訊會比較高',
 })
@@ -901,7 +901,7 @@ _EN.update({
     'msg.advice.trail': '{group}: {n} frames have satellite or plane trails, already rejected; nothing to do: {files}',
     'msg.advice.suspicious': '{group}: {n} frames have many rejected pixels (satellite, plane or cloud?): {files}',
     'msg.advice.drizzle_osc': '{group}: {n} frames with shifts between them, suitable for Drizzle; on a colour camera '
-                              'Drizzle 1× already avoids the blur of debayering',
+                              'Drizzle 1× (no debayering) is also worth a try',
     'msg.advice.crop': '{group}: the frames shift a lot, so the crop keeps only {pct:.0f}% of the frame (the area '
                        'covered by at least {cov:.0f}% of the frames); lower the Crop Coverage Threshold to keep more, '
                        'with noisier edges',
@@ -1013,6 +1013,132 @@ _EN.update({
     'cli.no_clamp': 'do not clamp the interpolation (by default dark rings around bright stars are removed; '
                     'versions before 0.3 did not do this)',
     'msg.distortion': '{group}: distortion corrected on {n} of {total} frames (largest correction {max:.1f} px)',
+})
+
+# 0.5：右側每個選項的滑鼠停留說明（做什麼、調太多或太少的反效果；同 APU Astro Studio 的 tips）
+_ZH.update({
+    'gui.tip.temp_tol': 'Dark 與 light 的感光元件溫度差在這個範圍內才配對。冷卻相機用 ±1～2°C；'
+                        '沒有冷卻的單眼相機溫度變化大，可以放寬。符合的有好幾組時，優先用溫度最接近、張數最多的。\n'
+                        '反效果：太小會找不到 dark（跳過並在結果提醒）；太大會配到溫差大的 dark，熱噪聲扣不乾淨。',
+    'gui.tip.split_nights': '依拍攝時間分成不同觀測夜，每晚配自己的 flat（每次拆裝器材，灰塵與暗角都會變）。\n'
+                            '注意：關掉時所有晚上當成同一晚，只適合器材整段時間都沒拆過。',
+    'gui.tip.flat_any_night': '某晚沒有 flat 時，自動借用時間最近那晚的 flat。\n'
+                              '反效果：那幾晚之間拆裝或轉過相機的話，灰塵圈與暗角對不上，成品會留下甜甜圈或暗角。',
+    'gui.tip.rejection': '同一個位置跟其他張差太多的值要怎麼處理。\n'
+                         'Winsorized（建議）：衛星、飛機、熱像素都會去掉，雜訊也低。Sigma：傳統的反覆剔除。\n'
+                         '平均：不剔除，衛星軌跡會留下。中位數：最穩，但雜訊約多 25%。',
+    'gui.tip.low': '比其他張暗多少 σ 以上就剔除（冷像素、暗的瑕疵）。預設 4。\n'
+                   '反效果：太小會連正常的雜訊一起剔除，成品雜訊變多；太大時暗點會留下來。',
+    'gui.tip.high': '比其他張亮多少 σ 以上就剔除（衛星、飛機、熱像素、宇宙射線）。預設 3。\n'
+                    '反效果：太小會剔除太多正常的值，雜訊變多；太大時衛星軌跡會殘留。',
+    'gui.tip.weights': '依每張的 SNR 與星點大小給權重，清晰、沒雲的片貢獻比較多。\n'
+                       '注意：關掉時每張一樣重；有幾張明顯比較差時，開著星點比較細。',
+    'gui.tip.local_norm': '把每張的大尺度背景（光害梯度）對齊到參考 frame，剔除才不會把梯度差當成離群值。'
+                          '多晚拍攝、目標高度變化大時用。\n'
+                          '注意：比較慢；成品保留參考 frame 的梯度，後製還是要去光害；過雲的片救不了。',
+    'gui.tip.distortion': '對齊時另外修正鏡頭畸變。廣角鏡頭、沒有追蹤或漂移很大、合併不同器材時用。\n'
+                          '注意：一般望遠鏡用不到，開了只是比較慢。',
+    'gui.tip.clamp': '去掉亮星旁邊因為內插產生的暗環（預設開）。\n注意：關掉時亮星周圍可能出現一圈黑邊。',
+    'gui.tip.apply_to': '有多個光學系統時，下面的輸出設定可以每個對齊組分開設；選「所有對齊組」一次套用全部。',
+    'gui.tip.scale': '0.5×：整合後縮小一半，檔案小、雜訊看起來比較少。1×：原本的解析度。2×：用 Drizzle 放大兩倍。\n'
+                     '注意：2× 需要很多張（20 張以上，越多越好）而且要有 dither，不然會有格紋和空洞；檔案是 4 倍大。',
+    'gui.tip.drizzle': '1× 時用 Drizzle 取代一般疊圖。彩色相機直接把每個像素放到自己的顏色，不用解馬賽克。\n'
+                       '注意：需要 20 張以上與 dither，張數不夠會有格紋。一般疊圖會另存成 *_stack.fits。',
+    'gui.tip.pixfrac': '每個像素投到輸出時縮成多大。小一點比較銳利。\n'
+                       '反效果：太小（尤其張數或 dither 不夠時）會出現格紋與空洞、雜訊變多；1.0 最平滑但比較模糊。',
+    'gui.tip.fill_holes': 'Drizzle 時沒有任何資料的零星像素，用周圍的值補上。\n注意：關掉時這些像素是 0，後製會看到黑點。',
+    'gui.tip.crop': '裁到夠多 frame 都有覆蓋的範圍，去掉邊緣只有少數幾張、雜訊很高的部分。\n'
+                    '注意：關掉時保留整個範圍，邊緣比較吵，後製去光害時容易被帶偏。',
+    'gui.tip.min_coverage': '裁切時，至少要有這個比例的 frame 覆蓋才保留。\n'
+                            '反效果：太高裁得多（畫面變小）；太低會留下雜訊高的邊緣。',
+    'gui.tip.merge': '不同光學系統拍的同一個濾鏡疊成一個 master（重新取樣到選定的網格，只留重疊區）。'
+                     '適合兩套相同器材同時拍。\n反效果：不同相機或焦長差很多時，可能偏色、星點變大。',
+    'gui.tip.grid': '合併時以哪一套器材的像素大小與方向為準。通常選解析度最好（每像素角度最小）的那套。',
+    'gui.tip.dual_band': '彩色相機用雙窄帶濾鏡時，另存 Ha（紅）與 OIII（綠、藍）兩個單色 master，可以直接做 HOO 合成；'
+                         '彩色 master 照樣輸出。\n注意：只對認得出是雙窄帶的濾鏡名稱有作用（例如 L-eXtreme、Seestar 的 LP）。',
+    'gui.tip.bits': '32-bit 浮點（建議）：完整保留疊圖的精度，給後製用。16-bit：檔案小一半，給不支援浮點的軟體。\n'
+                    '反效果：16-bit 暗部的層次變少，用力拉伸時可能出現色階斷層。',
+    'gui.tip.target': '輸出檔名的開頭，例如 M42 → M42_Ha.fits。空白時自動用 light 的 OBJECT 或資料夾名稱。',
+    'gui.tip.gpu': '有 NVIDIA 顯示卡時，整合與 Drizzle 在顯示卡上做，通常快 5～30 倍，結果與 CPU 相同。\n'
+                   '注意：顯示卡記憶體不夠時會自動分段處理。',
+    'gui.tip.workers': '校正與找星同時處理幾張。預設是核心數減 1。\n反效果：太多會吃光記憶體、電腦變很慢；太少比較慢。',
+    'gui.tip.memory': '整合時每次處理多少資料。越大越快。\n反效果：超過實體記憶體會用到硬碟，反而非常慢，甚至當掉。',
+    'gui.tip.trial': '按「試跑」時抽樣幾張，先確認設定與結果。\n注意：張數少時剔除與加權不準，成品只能看大概。',
+})
+_EN.update({
+    'gui.tip.temp_tol': 'Darks are matched only when the sensor temperature is within this range of the lights. '
+                        'Use ±1–2 °C for cooled cameras; widen it for uncooled DSLRs. When several sets fit, the '
+                        'closest temperature with the most frames wins.\n'
+                        'Side effect: too small finds no dark (skipped and noted in the result); too large uses '
+                        'darks at a different temperature and leaves thermal noise.',
+    'gui.tip.split_nights': 'Splits the lights into nights by capture time so each night gets its own flats '
+                            '(dust and vignetting change whenever the rig is taken down).\n'
+                            'Note: off treats every night as one; only for a rig that was never taken down.',
+    'gui.tip.flat_any_night': "When a night has no flats, borrow the nearest night's flats.\n"
+                              'Side effect: if the camera was moved or rotated in between, dust donuts and '
+                              'vignetting will not match and stay in the result.',
+    'gui.tip.rejection': 'What to do with values that differ too much from the other frames at the same spot.\n'
+                         'Winsorized (recommended): removes satellites, planes and hot pixels with low noise. '
+                         'Sigma: classic iterative clipping.\n'
+                         'Average: no rejection, satellite trails stay. Median: most robust, about 25% more noise.',
+    'gui.tip.low': 'Rejects values more than this many σ darker than the others (cold pixels, dark defects). '
+                   'Default 4.\nSide effect: too low also rejects normal noise and adds noise; too high keeps '
+                   'dark specks.',
+    'gui.tip.high': 'Rejects values more than this many σ brighter than the others (satellites, planes, hot '
+                    'pixels, cosmic rays). Default 3.\nSide effect: too low rejects good values and adds noise; '
+                    'too high leaves satellite trails.',
+    'gui.tip.weights': 'Weights each frame by its SNR and star size, so sharp, clear frames count more.\n'
+                       'Note: off gives every frame the same weight; with a few clearly worse frames, stars are '
+                       'smaller with it on.',
+    'gui.tip.local_norm': "Matches each frame's large-scale background (light-pollution gradient) to the "
+                          'reference frame so rejection does not mistake gradient differences for outliers. Use '
+                          'for several nights or large changes in altitude.\n'
+                          "Note: slower; the result keeps the reference frame's gradient for post-processing; "
+                          'cannot rescue cloudy frames.',
+    'gui.tip.distortion': 'Also corrects lens distortion when registering. For wide lenses, untracked or '
+                          'drifting frames, or merged rigs.\nNote: telescopes rarely need it; it only makes '
+                          'registration slower.',
+    'gui.tip.clamp': 'Removes the dark rings that interpolation leaves next to bright stars (on by default).\n'
+                     'Note: off may leave a dark edge around bright stars.',
+    'gui.tip.apply_to': 'With several optical trains, the output settings below can differ per align group; '
+                        '"All align groups" applies them to every group.',
+    'gui.tip.scale': '0.5×: downsample after integration; smaller files, noise looks lower. 1×: native '
+                     'resolution. 2×: Drizzle at twice the size.\nNote: 2× needs many frames (20+, the more the '
+                     'better) with dither, or you get grid patterns and holes; files are 4× larger.',
+    'gui.tip.drizzle': 'At 1×, Drizzle replaces normal stacking. On colour cameras each pixel goes straight to '
+                       'its own colour, without debayering.\nNote: needs 20+ frames with dither, or grid patterns '
+                       'appear. The normal stack is saved as *_stack.fits.',
+    'gui.tip.pixfrac': 'How much each pixel shrinks when dropped onto the output. Smaller is sharper.\n'
+                       'Side effect: too small (especially with few frames or little dither) gives grid patterns, '
+                       'holes and more noise; 1.0 is smoothest but softer.',
+    'gui.tip.fill_holes': 'Fills isolated Drizzle pixels that received no data from their neighbours.\n'
+                          'Note: off leaves them at 0, which shows as black dots later.',
+    'gui.tip.crop': 'Crops to the area covered by enough frames, removing noisy edges covered by only a few.\n'
+                    'Note: off keeps everything; edges are noisier and can mislead gradient removal.',
+    'gui.tip.min_coverage': 'When cropping, keep only areas covered by at least this fraction of frames.\n'
+                            'Side effect: too high crops more; too low keeps noisy edges.',
+    'gui.tip.merge': 'Stacks the same filter from different optical trains into one master (resampled to the '
+                     'chosen grid, overlap only). Meant for two identical rigs shooting together.\n'
+                     'Side effect: different cameras or focal lengths may give a colour cast or larger stars.',
+    'gui.tip.grid': "Which rig's pixel size and orientation the merge uses. Usually the one with the finest "
+                    'pixel scale.',
+    'gui.tip.dual_band': 'With a colour camera and a dual-band filter, also saves Ha (red) and OIII (green, '
+                         'blue) mono masters for HOO; the colour master is still written.\n'
+                         'Note: only for filter names recognised as dual-band (e.g. L-eXtreme, Seestar LP).',
+    'gui.tip.bits': '32-bit float (recommended): keeps the full precision of the stack for post-processing. '
+                    '16-bit: half the size, for software without float support.\n'
+                    'Side effect: 16-bit has fewer levels in the shadows and may band when stretched hard.',
+    'gui.tip.target': 'Start of the output file names, e.g. M42 → M42_Ha.fits. Blank uses the OBJECT of the '
+                      'lights or the folder name.',
+    'gui.tip.gpu': 'With an NVIDIA card, integration and Drizzle run on the GPU, usually 5–30× faster with the '
+                   'same result as the CPU.\nNote: work is split automatically when GPU memory runs short.',
+    'gui.tip.workers': 'How many frames are calibrated and measured at once. Default: cores − 1.\n'
+                       'Side effect: too many can use up memory and slow the computer down; too few is slower.',
+    'gui.tip.memory': 'How much data integration handles at a time. Larger is faster.\n'
+                      'Side effect: more than the physical memory spills to disk, which is far slower or may '
+                      'crash.',
+    'gui.tip.trial': 'How many frames Trial samples to check the settings.\n'
+                     'Note: with few frames rejection and weights are rough; judge the result only roughly.',
 })
 
 _CATALOG = {"zh": _ZH, "en": _EN}
