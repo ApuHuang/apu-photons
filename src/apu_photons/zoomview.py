@@ -156,6 +156,7 @@ class ZoomView(tk.Canvas):
         self.delete("all")
         w, h = self.winfo_width(), self.winfo_height()
         if self.data is None:
+            self._draw_frame(w, h)
             self.create_text(w / 2, h / 2, text=self.empty_text, fill=Darkroom.secondary, font=self.font)
             self._report()
             return
@@ -188,6 +189,13 @@ class ZoomView(tk.Canvas):
         sy = h / 2 - (self.cy - y0) * z
         self.create_image(sx, sy, image=self._photo, anchor="nw")
         self._report()
+
+    def _draw_frame(self, w: int, h: int) -> None:
+        """還沒有影像時的取景框（四個角）；有影像時畫面上只有影像。"""
+        a, b = min(w, h) * 0.12, min(w, h) * 0.05
+        for x, dx in ((a, b), (w - a, -b)):
+            for y, dy in ((a, b), (h - a, -b)):
+                self.create_line(x + dx, y, x, y, x, y + dy, fill=Darkroom.separator_strong)
 
     def _report(self) -> None:
         if self.on_zoom is not None:

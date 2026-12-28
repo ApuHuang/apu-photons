@@ -983,7 +983,7 @@ MAD 正常時逐位元不變。`ALGO_VERSION` 升為 `calib-3`，舊的校正快
 - Cygnus 亮度雜訊仍多 6%：推測 WBPP 把兩組 dark（39 張）合成一份 master；另 1 張 gain 640 的 light 沒有 dark
 - APU Astro 的契約測試要加彩色合成資料
 
-### 10.15 RAW light 配含黑階的 master（2026-12-08，0.5.1.dev1）
+### 10.15 RAW light 配含黑階的 master（2026-12-08，0.5.1）
 
 - 問題：`imageio._load_raw` 讀相機 RAW 時扣掉黑階，但做好的 master（PixInsight、Siril 從 RAW 建）讀進來不扣。
   light 會被多扣一次黑階再除以 flat。IC434（Sony ARW，黑階 512）用 WBPP 的 master 實跑：59 張只對齊 1 張，
@@ -994,3 +994,17 @@ MAD 正常時逐位元不變。`ALGO_VERSION` 升為 `calib-3`，舊的校正快
 - `ALGO_VERSION` 升為 `calib-4`（校正快取重建一次）。測試 `tests/test_raw_black.py`（6 個）。
 - 研究背景：紅／藍雜訊 1.1～1.3 倍 WBPP 已查明是評測方式的假象（WBPP VNG 不加白平衡改星色，用星點定比例時放大 Photons 的雜訊；
   改用星雲背景定比例後各色都跟綠一致），不是 Photons 的問題；細節在 `D:\Astro\Photons_research\RESULTS_2026-11-22.md` 12-08 各節。
+
+### 10.16 對外介面、設定檔、深空介面（0.5.1，2026-12-28）
+
+來源是 APU Astro Studio 的交接第 10～13 項，加上使用者要求的介面重新設計。疊圖結果不變。
+
+- **`api.py`**：給其他程式用的固定介面，不引用 tkinter。列出的名稱、參數、回傳欄位要改就升 minor 版號並寫進更新說明。
+- **設定檔**：先寫 `settings.json.tmp`、fsync、再 `os.replace`；寫到一半當機，原本的檔案還是完整的。
+- **載入紀錄不改使用者的設定**：套用期間不存；之後只存使用者自己改到的那幾項（`_known_params` 比對），濾鏡名稱同樣處理（`_save_aliases`）。
+  面板上方顯示「目前用的是紀錄裡的設定」與「恢復我的設定」；恢復時檔案與校正配對不變。
+- **介面**：左側步驟欄（檔案／校正／結果／紀錄，取代上方分頁標籤，照 APU 設計系統 §2 的骨架）、狀態列的階段進度（七格對應 `STAGES`；
+  校正與整合一組一組重複，格子可能往回退）、面板改成卡片、自畫滑桿（有填色、可用左右鍵）、沒有檔案時的星空畫面。
+  色票在 `darkroom.Darkroom`：底色帶低彩度的藍，**影像底仍是純黑**，文字對比都在 4.5:1 以上（停用的文字除外）。
+- **與共用設計系統的差異**：`tokens.json` 是中性灰，這裡的底色與 accent（`#56c8f5`）不同，是使用者 2026-12-28 指定 Photons 先改。
+  Pick／Processing／Studio 要不要跟進由使用者決定；元件的類別名稱與既有參數沒有改，移植時換色票即可。

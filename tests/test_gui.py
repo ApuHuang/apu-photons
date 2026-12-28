@@ -357,8 +357,11 @@ def test_update_badge_shows_only_for_a_newer_version(app, monkeypatch):
     opened, fetched = [], []
     monkeypatch.setattr(gui.webbrowser, "open", opened.append)
     monkeypatch.setattr(gui.update, "fetch_latest", lambda *a, **k: fetched.append(1) or {})
+    # 開發版號（0.5.1.dev1）照設計不提醒，測試固定用正式版號，結果才不會跟著目前版號變
+    newer = gui.update.newer
+    monkeypatch.setattr(gui.update, "newer", lambda release: newer(release, "0.5.0"))
     assert app.update_badge.winfo_manager() == ""                      # 一開始沒有
-    app.events.put(("update", {"tag_name": f"v{gui.__version__}", "assets": []}))
+    app.events.put(("update", {"tag_name": "v0.5.0", "assets": []}))
     app.drain()
     assert gui.update.cached() is not None                              # 查到的結果有存起來
     assert app.update_info is None and app.update_badge.winfo_manager() == ""
@@ -413,3 +416,87 @@ def test_panel_width_is_draggable_and_remembered(app):
     assert app._panel_width() == Darkroom.panel_max
     app.set_panel_width(10)
     assert app._panel_width() == Darkroom.panel_width
+
+
+def _old_recipe(tmp_path):
+    """0.2 的紀錄：沒有內插限幅，剔除與夜間分組也跟使用者平常的不同。"""
+    from apu_photons.engine import Settings, run
+
+    _light, inputs = _make(tmp_path, with_cal=False)
+    res = run(inputs, tmp_path / "out", Settings(clamp=False, crop_common=False, low=3.5, split_nights=False,
+                                                 filter_aliases={"H": "Ha"}), echo=None)
+    return res.recipe
+
+
+def test_recipe_does_not_change_saved_settings(app, tmp_path):
+    from apu_photons.settings import load_settings, save_settings, settings_path
+
+    recipe = _old_recipe(tmp_path)
+    app.weights_var.set(False)                       # 使用者平常的設定
+    save_settings(filter_aliases={"L": "Lum"})
+    app.filter_aliases = {"L": "Lum"}
+    before = settings_path().read_bytes()
+    app.load_recipe_file(recipe, reproduce=True)
+    app.wait_plan()
+    app._refresh_all()
+    assert not app.clamp_var.get() and app.low_var.get() == 3.5 and not app.split_nights_var.get()
+    assert app.recipe_bar.winfo_manager() == "pack"
+    assert settings_path().read_bytes() == before    # 載入本身完全不存
+    # 之後自己改的只存那一項
+    app.high_var.set(5.0)
+    assert load_settings()["params"] == {"weights": False, "high": 5.0}
+    app.crop_var.set(True)
+    assert load_settings()["params"] == {"weights": False, "high": 5.0, "crop": True}
+    # 濾鏡名稱也一樣：紀錄帶進來的不存
+    app._save_aliases({**app.filter_aliases, "S": "SII"})
+    assert load_settings()["filter_aliases"] == {"L": "Lum", "S": "SII"}
+    # 恢復：回到平常的設定，加上剛才自己改的
+    n = len(app.files)
+    app.rebuild()                                    # 換語言重建後提示還在
+    assert app.recipe_bar.winfo_manager() == "pack"
+    app.restore_my_settings()
+    assert app.clamp_var.get() and app.low_var.get() == 4.0 and app.split_nights_var.get()
+    assert not app.weights_var.get() and app.high_var.get() == 5.0
+    assert app.filter_aliases == {"L": "Lum", "S": "SII"} and len(app.files) == n
+    assert app.recipe_bar.winfo_manager() == ""
+    assert load_settings()["params"] == {"weights": False, "high": 5.0, "crop": True}
+
+
+def test_new_window_after_recipe_uses_my_settings(app, tk_root, tmp_path):
+    app.load_recipe_file(_old_recipe(tmp_path), reproduce=False)
+    assert not app.clamp_var.get()
+    other = gui.PhotonsView(tk_root, tk_root)
+    try:
+        assert other.clamp_var.get() and other.low_var.get() == 4.0
+    finally:
+        other.close()
+        other.destroy()
+
+
+def test_step_rail_follows_tabs(app):
+    app.pack(fill="both", expand=True)
+    for i in (2, 0, 3, 1):
+        app.rail.on_select(i)
+        app.update()
+        assert app.notebook.index("current") == i == app.rail.current
+
+
+def test_slider_snaps_clamps_and_only_writes_changes(app):
+    writes = []
+    app.low_var.trace_add("write", lambda *_: writes.append(app.low_var.get()))
+    s = app.low_slider.scale
+    s.set_value(3.04)
+    s.set_value(3.01)                                # 同一格：不重複寫（每次寫入都會存設定）
+    assert writes == [3.0]
+    s.set_value(99)
+    assert app.low_var.get() == 8
+    s._nudge(-1)
+    assert app.low_var.get() == 7.9
+    s.set_enabled(False)
+    s._nudge(-1)
+    assert app.low_var.get() == 7.9
+
+
+def test_stage_track_handles_repeats_and_unknown(app):
+    for args in (("prepare", 3, 10), ("masters", 0, 0), ("output", 1, 1), (None,), ("??", 1, 2)):
+        app.progress.set(*args)

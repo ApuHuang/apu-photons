@@ -24,23 +24,28 @@ from collections.abc import Callable
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+from PIL import Image, ImageTk
+
 from . import __version__, backend, update
 from .cache import cache_size, clear_cache, default_cache, format_size
 from .darkroom import (
     Darkroom,
+    EmptySky,
     Fonts,
     MetricRow,
     PanelGroup,
     ParameterSlider,
     ParameterToggle,
     Segmented,
+    StageTrack,
+    StepRail,
     Tooltip,
     _short_path,
     dark_title_bar,
     enable_dpi_awareness,
     setup_style,
 )
-from .engine import Cancelled, Result, Settings, run
+from .engine import STAGES, Cancelled, Result, Settings, run
 from .i18n import APP_NAME, LANGUAGES, get_language, set_language, tr
 from .imageio import IMAGE_SUFFIXES
 from .ingest import SUB_KINDS, expand_inputs, filter_names, ingest, unused_text
@@ -51,6 +56,7 @@ from .zoomview import ZoomView
 
 ASSETS = Path(__file__).parent / "assets"
 ICON = ASSETS / "app.ico"
+LOGO = ASSETS / "icon_128.png"
 IS_MAC = sys.platform == "darwin"
 OPEN_SHORTCUT = "⌘O" if IS_MAC else "Ctrl+O"
 PREVIEW_FRAMES = 20
@@ -60,7 +66,7 @@ ALL_ALIGN = ""  # 輸出設定套用到「所有對齊組」
 COLUMNS = [
     ("kind", "gui.col.kind", 76, "w"),
     ("filter", "gui.col.filter", 60, "w"),
-    ("exp", "gui.col.exp", 56, "e"),
+    ("exp", "gui.col.exp", 68, "e"),
     ("gain", "gui.col.gain", 50, "e"),
     ("temp", "gui.col.temp", 50, "e"),
     ("night", "gui.col.night", 88, "w"),
@@ -79,6 +85,15 @@ def _fmt(v, nd: int = 0) -> str:
     except (TypeError, ValueError):
         return ""
     return f"{f:.{nd}f}" if nd else f"{f:g}"
+
+
+def _default_params() -> dict:
+    """面板設定的預設值（設定檔沒有的項目用這裡的）。"""
+    return {"rejection": "winsorized", "low": 4.0, "high": 3.0, "weights": True, "local_norm": False,
+            "distortion": False, "clamp": True, "split_nights": True, "flat_any_night": False, "temp_tolerance": 2.0,
+            "scale": "1", "drizzle": False, "pixfrac": 0.9, "fill_holes": True, "crop": True, "min_coverage": 0.9,
+            "bits": "32", "dual_band": True, "gpu": True, "workers": backend.default_workers(), "memory_gb": 2,
+            "preview_n": PREVIEW_FRAMES}
 
 
 # ---------------------------------------------------------------------- 主畫面
@@ -123,13 +138,15 @@ class PhotonsView(tk.Frame):
         self._started = 0.0
         self._elapsed = 0.0
         self._loading_output = False
+        self._applying = False                      # 正在套用紀錄（或換回使用者的設定）：這段期間不存設定
+        self._before_recipe: dict | None = None     # 載入紀錄前、不存檔的那幾項；有值＝目前用的是紀錄裡的設定
         self._reference = None                      # 載入 recipe「完全重現」時的參考 frame
         self._seen_nodes: set[str] = set()          # 檔案清單裡出現過的分組（展開狀態從第二次起照使用者的）
         self._kept_tree: tuple[set[str], tuple[str, ...]] | None = None  # 換語言重建時存下的展開分組與選取
         self._status_fn: Callable[[], str] = lambda: tr("gui.status.start")
 
         st = load_settings()
-        p = st.get("params", {})
+        p = {**_default_params(), **st.get("params", {})}
         self.filter_aliases: dict[str, str] = dict(st.get("filter_aliases", {}))
         self.panel_state: dict[str, bool] = dict(st.get("panel", {}))
         self.lang_var = tk.StringVar(value=get_language())
@@ -139,20 +156,20 @@ class PhotonsView(tk.Frame):
         self.update_check_var = tk.BooleanVar(value=update.enabled())
         self.update_check_var.trace_add("write", lambda *_: self.set_update_check(bool(self.update_check_var.get())))
         self.target_var = tk.StringVar(value="")
-        self.rejection_var = tk.StringVar(value=p.get("rejection", "winsorized"))
-        self.low_var = tk.DoubleVar(value=p.get("low", 4.0))
-        self.high_var = tk.DoubleVar(value=p.get("high", 3.0))
-        self.weights_var = tk.BooleanVar(value=p.get("weights", True))
-        self.local_norm_var = tk.BooleanVar(value=p.get("local_norm", False))
-        self.distortion_var = tk.BooleanVar(value=p.get("distortion", False))
-        self.clamp_var = tk.BooleanVar(value=p.get("clamp", True))
-        self.split_nights_var = tk.BooleanVar(value=p.get("split_nights", True))
-        self.flat_any_night_var = tk.BooleanVar(value=p.get("flat_any_night", False))
-        self.temp_tol_var = tk.DoubleVar(value=p.get("temp_tolerance", 2.0))
+        self.rejection_var = tk.StringVar(value=p["rejection"])
+        self.low_var = tk.DoubleVar(value=p["low"])
+        self.high_var = tk.DoubleVar(value=p["high"])
+        self.weights_var = tk.BooleanVar(value=p["weights"])
+        self.local_norm_var = tk.BooleanVar(value=p["local_norm"])
+        self.distortion_var = tk.BooleanVar(value=p["distortion"])
+        self.clamp_var = tk.BooleanVar(value=p["clamp"])
+        self.split_nights_var = tk.BooleanVar(value=p["split_nights"])
+        self.flat_any_night_var = tk.BooleanVar(value=p["flat_any_night"])
+        self.temp_tol_var = tk.DoubleVar(value=p["temp_tolerance"])
         # 輸出設定：面板上的控制項顯示「目前選的對齊組」的值；global_output 是所有對齊組的預設
-        self.global_output = {"scale": p.get("scale", "1"), "drizzle": p.get("drizzle", False),
-                              "pixfrac": p.get("pixfrac", 0.9), "fill_holes": p.get("fill_holes", True),
-                              "crop": p.get("crop", True), "min_coverage": p.get("min_coverage", 0.9)}
+        self.global_output = {"scale": p["scale"], "drizzle": p["drizzle"],
+                              "pixfrac": p["pixfrac"], "fill_holes": p["fill_holes"],
+                              "crop": p["crop"], "min_coverage": p["min_coverage"]}
         self.align_target_var = tk.StringVar(value=ALL_ALIGN)
         self.scale_var = tk.StringVar(value=self.global_output["scale"])
         self.drizzle_var = tk.BooleanVar(value=self.global_output["drizzle"])
@@ -162,12 +179,12 @@ class PhotonsView(tk.Frame):
         self.min_cov_var = tk.DoubleVar(value=self.global_output["min_coverage"])
         self.merge_var = tk.BooleanVar(value=False)
         self.grid_var = tk.StringVar(value="")
-        self.bits_var = tk.StringVar(value=p.get("bits", "32"))
-        self.dual_band_var = tk.BooleanVar(value=p.get("dual_band", True))
-        self.gpu_var = tk.BooleanVar(value=p.get("gpu", True))
-        self.workers_var = tk.IntVar(value=p.get("workers", backend.default_workers()))
-        self.memory_var = tk.IntVar(value=p.get("memory_gb", 2))
-        self.preview_n_var = tk.IntVar(value=p.get("preview_n", PREVIEW_FRAMES))
+        self.bits_var = tk.StringVar(value=p["bits"])
+        self.dual_band_var = tk.BooleanVar(value=p["dual_band"])
+        self.gpu_var = tk.BooleanVar(value=p["gpu"])
+        self.workers_var = tk.IntVar(value=p["workers"])
+        self.memory_var = tk.IntVar(value=p["memory_gb"])
+        self.preview_n_var = tk.IntVar(value=p["preview_n"])
         self.list_mode_var = tk.StringVar(value=st.get("list_mode", "groups"))
         self.view_var = tk.StringVar(value="drizzle")
         self.result_group_var = tk.StringVar(value="")
@@ -186,6 +203,7 @@ class PhotonsView(tk.Frame):
         self.bind_class(self._tag, "<Escape>", lambda _e: self.close_popover())
         self.bind_class(self._tag, "<MouseWheel>", self._scroll_panel, add="+")
         self._build()
+        self._known_params = self._param_values()
 
         for var in (self.rejection_var, self.low_var, self.high_var, self.weights_var, self.local_norm_var,
                     self.distortion_var, self.clamp_var,
@@ -248,10 +266,15 @@ class PhotonsView(tk.Frame):
 
         identity = tk.Frame(bar, bg=D.chrome)
         identity.pack(side="left", padx=(self.px(14), 0))
+        if LOGO.is_file():
+            with Image.open(LOGO) as im:
+                n = self.px(26)
+                self._logo = ImageTk.PhotoImage(im.convert("RGBA").resize((n, n), Image.LANCZOS), master=self)
+            tk.Label(identity, image=self._logo, bg=D.chrome, bd=0).pack(side="left", padx=(0, self.px(9)))
         tk.Label(identity, text=APP_NAME, font=self.fonts.title, fg=D.label, bg=D.chrome).pack(side="left")
-        badge = tk.Frame(identity, bg=D.beta, padx=1, pady=1)
+        badge = tk.Frame(identity, bg=D.separator_strong, padx=1, pady=1)
         badge.pack(side="left", padx=(self.px(7), 0))
-        version = tk.Label(badge, text=f"v{__version__}", font=self.fonts.badge, fg=D.beta, bg=D.chrome,
+        version = tk.Label(badge, text=f"v{__version__}", font=self.fonts.badge, fg=D.secondary, bg=D.chrome,
                            padx=self.px(4), cursor="hand2")
         version.pack()
         # 版號按一下：要不要檢查新版本、開下載頁面（Windows 沒有選單列，放這裡；Mac 另外在「輔助說明」選單）
@@ -293,7 +316,7 @@ class PhotonsView(tk.Frame):
         Tooltip(self.stack_btn, tr("gui.btn.stack.help"), self)
 
         # 中間：目標名稱（輸出檔名的開頭），對應 APU Processing 的文件名稱
-        self.doc_title = tk.Label(bar, font=self.fonts.ui, bg=D.chrome)
+        self.doc_title = tk.Label(bar, font=self.fonts.target, bg=D.chrome)
         self.doc_title.pack(side="left", expand=True, padx=self.px(16))
 
     def _build_status_bar(self) -> None:
@@ -306,8 +329,7 @@ class PhotonsView(tk.Frame):
         self.indicator.pack(side="left", padx=(self.px(14), 0))
         self.status_dot = tk.Canvas(self.indicator, width=self.px(7), height=self.px(7), bg=D.chrome,
                                     highlightthickness=0)
-        self.progress = ttk.Progressbar(self.indicator, style="Dark.Horizontal.TProgressbar", length=self.px(120),
-                                        mode="determinate")
+        self.progress = StageTrack(self.indicator, self, STAGES, D.chrome)
         tk.Label(bar, textvariable=self.summary_var, font=self.fonts.small, fg=D.label, bg=D.chrome
                  ).pack(side="right", padx=self.px(14))
         tk.Label(bar, textvariable=self.status_var, font=self.fonts.small, fg=D.secondary, bg=D.chrome,
@@ -326,7 +348,7 @@ class PhotonsView(tk.Frame):
         D = Darkroom
         width = max(D.panel_width, min(D.panel_max, float(width)))
         self.panel_outer.configure(width=self.px(width))
-        self.target_hint.configure(wraplength=self.px(width - 40))
+        self.target_hint.configure(wraplength=self.px(width - 60))
         if save:
             save_settings(panel_width=round(width))
 
@@ -358,15 +380,24 @@ class PhotonsView(tk.Frame):
 
     def _build_panel(self, body: tk.Frame) -> None:
         D = Darkroom
-        outer = tk.Frame(body, bg=D.panel, width=self.px(self._panel_width()))
+        outer = tk.Frame(body, bg=D.chrome, width=self.px(self._panel_width()))
         outer.pack(side="right", fill="y")
         outer.pack_propagate(False)
         self.panel_outer = outer
-        canvas = tk.Canvas(outer, bg=D.panel, highlightthickness=0, bd=0)
+        # 載入紀錄後才出現：提醒現在不是平常的設定，可以一鍵換回來
+        bar = self.recipe_bar = tk.Frame(outer, bg=D.group_header)
+        tk.Frame(bar, bg=D.beta, width=self.px(2)).pack(side="left", fill="y")
+        self.restore_btn = ttk.Button(bar, text=tr("gui.recipe.restore"), style="Dark.TButton",
+                                      command=self.restore_my_settings)
+        self.restore_btn.pack(side="right", padx=self.px(8), pady=self.px(6))
+        Tooltip(self.restore_btn, tr("gui.recipe.restore.help"), self)
+        tk.Label(bar, text=tr("gui.recipe.active"), font=self.fonts.small, fg=D.beta, bg=D.group_header,
+                 anchor="w").pack(side="left", padx=(self.px(8), 0))
+        canvas = tk.Canvas(outer, bg=D.chrome, highlightthickness=0, bd=0)
         scrollbar = ttk.Scrollbar(outer, orient="vertical", command=canvas.yview, style="Dark.Vertical.TScrollbar")
         canvas.configure(yscrollcommand=scrollbar.set)
         canvas.pack(side="left", fill="both", expand=True)
-        panel = tk.Frame(canvas, bg=D.panel)
+        panel = tk.Frame(canvas, bg=D.chrome, pady=0)
         window = canvas.create_window((0, 0), window=panel, anchor="nw")
         self.panel_canvas = canvas
 
@@ -479,7 +510,7 @@ class PhotonsView(tk.Frame):
         Segmented(row, self, [("32", "32-bit"), ("16", "16-bit")], self.bits_var).pack(side="right")
         self._tip(row, "bits")
         self.target_hint = tk.Label(group.body, text=tr("gui.output.target"), font=self.fonts.small, fg=D.secondary,
-                                    bg=D.panel, justify="left", wraplength=self.px(self._panel_width() - 40))
+                                    bg=D.panel, justify="left", wraplength=self.px(self._panel_width() - 60))
         self.target_hint.pack(anchor="w", pady=(self.px(10), 0))
         self._tip(self.target_hint, "target")
         self.target_entry = ttk.Entry(group.body, textvariable=self.target_var, style="Dark.TEntry",
@@ -522,6 +553,8 @@ class PhotonsView(tk.Frame):
             w.pack(fill="x", pady=(0, self.px(4)))
             self._tip(w, key)
 
+        tk.Frame(panel, bg=D.chrome, height=self.px(8)).pack()
+
     def _scrolled(self, parent: tk.Misc, tree: ttk.Treeview) -> None:
         """清單加上直、橫捲軸（欄位比視窗寬時可以往右捲）。"""
         ys = ttk.Scrollbar(parent, orient="vertical", command=tree.yview, style="Dark.Vertical.TScrollbar")
@@ -539,15 +572,21 @@ class PhotonsView(tk.Frame):
     def _toolbar(self, parent) -> tk.Frame:
         bar = tk.Frame(parent, bg=Darkroom.chrome)
         bar.pack(fill="x")
+        tk.Frame(parent, bg=Darkroom.separator, height=1).pack(fill="x")
         return bar
 
     def _build_canvas_area(self, body: tk.Frame) -> None:
         D = Darkroom
         area = tk.Frame(body, bg=D.canvas)
+        self.rail = StepRail(body, self, [(k, tr(f"gui.tab.{k}")) for k in ("files", "calibration", "result", "log")],
+                             lambda i: self.notebook.select(i))
+        self.rail.pack(side="left", fill="y")
+        tk.Frame(body, bg=D.separator, width=1).pack(side="left", fill="y")
         area.pack(side="left", fill="both", expand=True)
         nb = ttk.Notebook(area, style="Dark.TNotebook")
         nb.pack(fill="both", expand=True)
         self.notebook = nb
+        nb.bind("<<NotebookTabChanged>>", lambda _e: self.rail.select(nb.index("current")))
 
         # ---- 檔案分頁：分組顯示或全部列表
         files = ttk.Frame(nb, style="Canvas.TFrame")
@@ -584,14 +623,11 @@ class PhotonsView(tk.Frame):
             self.tree.column(key, width=self.px(width), minwidth=self.px(40), anchor=anchor, stretch=key == "reason")
         self.tree.tag_configure("rejected", foreground=D.reject)
         self.tree.tag_configure("pending", foreground=D.secondary)
-        self.tree.tag_configure("group", foreground=D.accent)
+        self.tree.tag_configure("group", foreground=D.accent, background=D.chrome)
         self.tree.tag_configure("unknown", foreground=D.beta)
         self._scrolled(table, self.tree)
-        # 提示放在清單上面，底色要跟清單一樣
-        self.empty = tk.Frame(table, bg=D.list_bg)
-        tk.Label(self.empty, text=APP_NAME, font=self.fonts.hero, fg=D.label, bg=D.list_bg).pack()
-        tk.Label(self.empty, text=tr("gui.empty.hint", shortcut=OPEN_SHORTCUT), font=self.fonts.hero_sub,
-                 fg=D.secondary, bg=D.list_bg, justify="center").pack(pady=(self.px(8), 0))
+        self.empty = EmptySky(table, self, APP_NAME, tr("gui.empty.hint", shortcut=OPEN_SHORTCUT),
+                              tr("gui.btn.add_files"), self.ask_add_files)
 
         # ---- 校正分頁：每個校正組配到的校正檔（可以改）＋ 所有校正檔
         cal = ttk.Frame(nb, style="Canvas.TFrame")
@@ -1008,8 +1044,7 @@ class PhotonsView(tk.Frame):
                 v = cb.get().strip()
                 if v and v != auto and v != sp:
                     aliases[sp] = v
-            self.filter_aliases = aliases
-            save_settings(filter_aliases=aliases)  # 記住：下次相同名稱自動套用
+            self._save_aliases(aliases)
             top.destroy()
             self.result = None
             self._schedule_plan()
@@ -1020,6 +1055,19 @@ class PhotonsView(tk.Frame):
         ttk.Button(row, text=tr("gui.btn.ok"), style="Prominent.TButton", command=save).pack(
             side="right", padx=(0, self.px(6)))
         dark_title_bar(top)
+
+    def _save_aliases(self, aliases: dict[str, str]) -> None:
+        """套用濾鏡名稱並記住（下次相同名稱自動套用）；只存這次改到的，紀錄帶進來的別名不存。"""
+        old, self.filter_aliases = self.filter_aliases, aliases
+        mine = dict(load_settings().get("filter_aliases", {}))
+        for name in set(old) | set(aliases):
+            if old.get(name) == aliases.get(name):
+                continue
+            if name in aliases:
+                mine[name] = aliases[name]
+            else:
+                mine.pop(name, None)
+        save_settings(filter_aliases=mine)
 
     # ------------------------------------------------------------------ 分組（背景讀 header）
 
@@ -1225,9 +1273,9 @@ class PhotonsView(tk.Frame):
         out = Path(self.output_dir_var.get())
         return out / "trial" if trial else out
 
-    def _params_changed(self) -> None:
-        self._update_output_rules()
-        save_settings(params={
+    def _param_values(self) -> dict:
+        """右側面板目前的設定（存進設定檔 params 的那些）。"""
+        return {
             "rejection": self.rejection_var.get(), "low": float(self.low_var.get()),
             "high": float(self.high_var.get()), "weights": bool(self.weights_var.get()),
             "local_norm": bool(self.local_norm_var.get()),
@@ -1235,10 +1283,21 @@ class PhotonsView(tk.Frame):
             "split_nights": bool(self.split_nights_var.get()),
             "flat_any_night": bool(self.flat_any_night_var.get()),
             "temp_tolerance": float(self.temp_tol_var.get()),
-            **{k: v for k, v in self.global_output.items()},
+            **self.global_output,
             "bits": self.bits_var.get(), "dual_band": bool(self.dual_band_var.get()), "gpu": bool(self.gpu_var.get()),
             "workers": int(self.workers_var.get()), "memory_gb": int(self.memory_var.get()),
-            "preview_n": int(self.preview_n_var.get())})
+            "preview_n": int(self.preview_n_var.get())}
+
+    def _params_changed(self) -> None:
+        """設定改了：只存真的改到的那幾項。載入紀錄後畫面上是紀錄的值，不能整組存成使用者的預設。"""
+        self._update_output_rules()
+        if self._applying:
+            return
+        values = self._param_values()
+        changed = {k: v for k, v in values.items() if self._known_params.get(k) != v}
+        self._known_params = values
+        if changed:
+            save_settings(params={**load_settings().get("params", {}), **changed})
 
     def _output_values(self) -> dict:
         return {"scale": self.scale_var.get(), "drizzle": bool(self.drizzle_var.get()),
@@ -1321,35 +1380,28 @@ class PhotonsView(tk.Frame):
             messagebox.showerror(APP_NAME, str(exc), parent=self.root)
             return []
         s = rec.settings
-        self.rejection_var.set(s.rejection)
-        self.low_var.set(s.low)
-        self.high_var.set(s.high)
-        self.weights_var.set(s.weighting != "none")
-        self.local_norm_var.set(s.normalization == "local")
-        self.distortion_var.set(bool(s.distortion))
-        self.clamp_var.set(bool(s.clamp))
-        self.split_nights_var.set(s.split_nights)
-        self.flat_any_night_var.set(s.flat_any_night)
-        self.temp_tol_var.set(s.temp_tolerance)
-        self.bits_var.set(str(s.output_bits))
-        self.dual_band_var.set(s.dual_band)
-        scale = "2" if s.drizzle == 2 else ("0.5" if s.downsample == 0.5 else "1")
-        self.global_output = {"scale": scale, "drizzle": s.drizzle >= 1, "pixfrac": s.pixfrac,
-                              "fill_holes": s.fill_holes, "crop": s.crop_common, "min_coverage": s.crop_min_coverage}
-        self.align_output = {}
+        if self._before_recipe is None:  # 連續載入兩份紀錄：要回到的是第一份之前的
+            self._before_recipe = {"align_output": self.align_output, "merge": bool(self.merge_var.get()),
+                                   "grid": self.grid_var.get()}
+        align_output = {}
         for aid, o in s.align_output.items():
             sc = "2" if o.get("drizzle") == 2 else ("0.5" if o.get("downsample") == 0.5 else "1")
-            self.align_output[aid] = {"scale": sc, "drizzle": (o.get("drizzle") or 0) >= 1,
-                                      "pixfrac": o.get("pixfrac", s.pixfrac),
-                                      "fill_holes": o.get("fill_holes", s.fill_holes),
-                                      "crop": o.get("crop_common", s.crop_common),
-                                      "min_coverage": o.get("crop_min_coverage", s.crop_min_coverage)}
-        self.align_target_var.set(ALL_ALIGN)
-        self._load_output_controls()
+            align_output[aid] = {"scale": sc, "drizzle": (o.get("drizzle") or 0) >= 1,
+                                 "pixfrac": o.get("pixfrac", s.pixfrac),
+                                 "fill_holes": o.get("fill_holes", s.fill_holes),
+                                 "crop": o.get("crop_common", s.crop_common),
+                                 "min_coverage": o.get("crop_min_coverage", s.crop_min_coverage)}
+        self._apply_params({
+            "rejection": s.rejection, "low": s.low, "high": s.high, "weights": s.weighting != "none",
+            "local_norm": s.normalization == "local", "distortion": bool(s.distortion), "clamp": bool(s.clamp),
+            "split_nights": s.split_nights, "flat_any_night": s.flat_any_night, "temp_tolerance": s.temp_tolerance,
+            "bits": str(s.output_bits), "dual_band": s.dual_band,
+            "scale": "2" if s.drizzle == 2 else ("0.5" if s.downsample == 0.5 else "1"),
+            "drizzle": s.drizzle >= 1, "pixfrac": s.pixfrac, "fill_holes": s.fill_holes,
+            "crop": s.crop_common, "min_coverage": s.crop_min_coverage},
+            align_output=align_output, merge=bool(s.merge_trains),
+            grid=next(iter(s.grid_train.values())) if s.grid_train else None)
         self.filter_aliases = dict(s.filter_aliases)
-        self.merge_var.set(bool(s.merge_trains))
-        if s.grid_train:
-            self.grid_var.set(next(iter(s.grid_train.values())))
         if reproduce:
             self.files = list(rec.files)
             self.kinds = dict(s.kinds)
@@ -1365,6 +1417,43 @@ class PhotonsView(tk.Frame):
         if rec.warnings:
             messagebox.showwarning(APP_NAME, "\n".join(str(w) for w in rec.warnings[:12]), parent=self.root)
         return [str(w) for w in rec.warnings]
+
+    def _apply_params(self, params: dict, *, align_output: dict, merge: bool, grid: str | None) -> None:
+        """整組換掉面板上的設定，不存檔（params 沒列到的保持目前的值）。"""
+        simple = {"rejection": self.rejection_var, "low": self.low_var, "high": self.high_var,
+                  "weights": self.weights_var, "local_norm": self.local_norm_var, "distortion": self.distortion_var,
+                  "clamp": self.clamp_var, "split_nights": self.split_nights_var,
+                  "flat_any_night": self.flat_any_night_var, "temp_tolerance": self.temp_tol_var,
+                  "bits": self.bits_var, "dual_band": self.dual_band_var, "gpu": self.gpu_var,
+                  "workers": self.workers_var, "memory_gb": self.memory_var, "preview_n": self.preview_n_var}
+        self._applying = True
+        try:
+            for key, var in simple.items():
+                if key in params:
+                    var.set(params[key])
+            self.global_output = {k: params.get(k, v) for k, v in self.global_output.items()}
+            self.align_output = align_output
+            self.align_target_var.set(ALL_ALIGN)
+            self._load_output_controls()
+            self.merge_var.set(merge)
+            if grid is not None:
+                self.grid_var.set(grid)
+        finally:
+            self._applying = False
+        self._known_params = self._param_values()
+
+    def restore_my_settings(self) -> None:
+        """載入紀錄之後，換回使用者平常的設定（含載入後自己改的項目）；檔案與校正配對不變。"""
+        before, self._before_recipe = self._before_recipe, None
+        if before is None or self.is_busy():
+            self._before_recipe = before
+            return
+        st = load_settings()
+        self._apply_params({**_default_params(), **st.get("params", {})}, **before)
+        self.filter_aliases = dict(st.get("filter_aliases", {}))
+        self.result = None
+        self._schedule_plan()
+        self._refresh_all()
 
     # ------------------------------------------------------------------ GPU
 
@@ -1533,15 +1622,12 @@ class PhotonsView(tk.Frame):
         if self.is_busy():
             self.status_dot.pack_forget()
             self.progress.pack(side="left")
-            if self._stage and self._stage[2]:
-                self.progress.configure(mode="determinate", maximum=self._stage[2], value=self._stage[1])
-            else:
-                self.progress.configure(mode="determinate", maximum=1, value=0)
+            self.progress.set(*(self._stage or (None,)))
         else:
             self.progress.pack_forget()
             self.status_dot.pack(side="left")
             self.status_dot.delete("all")
-            color = D.accent if self.result is not None else D.secondary
+            color = D.success if self.result is not None else D.secondary
             self.status_dot.create_oval(0, 0, self.px(6), self.px(6), fill=color, outline=color)
 
     def _shown_project(self) -> Project | None:
@@ -1577,7 +1663,12 @@ class PhotonsView(tk.Frame):
         self.kind_btn.state(["disabled"] if busy or not self.files else ["!disabled"])
         out = self.output_dir_var.get()
         self.reveal_btn.state(["!disabled"] if out and Path(out).is_dir() else ["disabled"])
-        self.output_label.configure(text=_short_path(out, 44) if out else tr("gui.output.unset"))
+        if self._before_recipe is not None:
+            self.recipe_bar.pack(side="top", fill="x", before=self.panel_canvas)
+        else:
+            self.recipe_bar.pack_forget()
+        self.restore_btn.state(["disabled"] if busy else ["!disabled"])
+        self.output_label.configure(text=_short_path(out, 38) if out else tr("gui.output.unset"))
         self._update_cache_info(busy)
         self._fill_align_controls()
         self._fill_files()
@@ -1666,7 +1757,7 @@ class PhotonsView(tk.Frame):
             """第一次出現的分組照預設；之後保持使用者展開或收合的狀態。"""
             return iid in open_nodes if iid in self._seen_nodes else default
         if not self.files:
-            self.empty.place(relx=0.5, rely=0.42, anchor="center")
+            self.empty.place(relx=0, rely=0, relwidth=1, relheight=1)
             return
         self.empty.place_forget()
         p = self._shown_project()
@@ -1894,20 +1985,22 @@ def _extra_style(root: tk.Misc, px: Callable[[float], int], fonts: Fonts) -> Non
     D = Darkroom
     style = ttk.Style(root)
     style.configure("Dark.TCombobox", fieldbackground=D.control, background=D.control, foreground=D.label,
-                    arrowcolor=D.label, bordercolor=D.separator, lightcolor=D.control, darkcolor=D.control,
+                    arrowcolor=D.secondary, bordercolor=D.separator_strong, lightcolor=D.control, darkcolor=D.control,
                     selectbackground=D.control, selectforeground=D.label, padding=(px(6), px(2)))
     # 箭頭按鈕在按下／滑過時也要指定，不然 clam 用預設的淺色（Mac 展開時是白方塊）
-    style.map("Dark.TCombobox", fieldbackground=[("readonly", D.control), ("disabled", D.panel)],
-              foreground=[("disabled", "#6b6b6b")], selectbackground=[("readonly", D.control)],
+    style.map("Dark.TCombobox", bordercolor=[("disabled", D.separator), ("focus", D.accent)],
+              fieldbackground=[("readonly", D.control), ("disabled", D.panel)],
+              foreground=[("disabled", D.disabled)], selectbackground=[("readonly", D.control)],
               background=[("disabled", D.panel), ("pressed", D.hover), ("active", D.hover)],
-              arrowcolor=[("disabled", "#6b6b6b"), ("pressed", D.label), ("active", D.label)])
-    style.configure("Dark.TEntry", fieldbackground=D.control, foreground=D.label, bordercolor=D.separator,
+              arrowcolor=[("disabled", D.disabled), ("pressed", D.label), ("active", D.label)])
+    style.configure("Dark.TEntry", fieldbackground=D.control, foreground=D.label, bordercolor=D.separator_strong,
                     lightcolor=D.control, darkcolor=D.control, insertcolor=D.label, padding=(px(6), px(3)))
-    style.configure("Dark.TMenubutton", background=D.control, foreground=D.label, arrowcolor=D.label,
-                    bordercolor=D.control, lightcolor=D.control, darkcolor=D.control, padding=(px(10), px(4)),
+    style.map("Dark.TEntry", bordercolor=[("focus", D.accent)])
+    style.configure("Dark.TMenubutton", background=D.control, foreground=D.label, arrowcolor=D.secondary,
+                    bordercolor=D.separator_strong, lightcolor=D.control, darkcolor=D.control, padding=(px(10), px(4)),
                     font=fonts.ui)
     style.map("Dark.TMenubutton", background=[("active", D.hover), ("disabled", D.panel)],
-              foreground=[("disabled", "#6b6b6b")])
+              foreground=[("disabled", D.disabled)])
     # 下拉清單本身是 Tk 的 Listbox
     root.option_add("*TCombobox*Listbox.background", D.group_header)
     root.option_add("*TCombobox*Listbox.foreground", D.label)
