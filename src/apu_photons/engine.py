@@ -34,7 +34,7 @@ from .calibration import MasterBuilder
 from .combine import HIGH, LOW, OUT_OF_BOUNDS
 from .drizzle import DrizzleSpec
 from .i18n import Msg, tr
-from .imageio import row_order, write_fits
+from .imageio import raw_black_map, row_order, write_fits
 from .ingest import filter_names, ingest, path_key, safe_name, unused_text
 from .integrate import BandSpec, FrameJob
 from .model import ACCEPTED, AlignGroup, Frame, IntegrationGroup, Project
@@ -246,7 +246,7 @@ def _run(inputs, output_dir: Path, s: Settings, cache: Path, log: _Log, warnings
                 flat=entry["flat"] or "—"))
         if entry["flat"]:
             log(Msg("msg.calib_group_flat_sub", sub=entry["flat_sub"] or "—"))
-        masters = builder.masters(entry, frames[0].bayer, frames[0].shape)
+        masters = builder.masters(entry, frames[0].bayer, frames[0].shape, black=raw_black_map(frames[0].path))
         report("masters")
         sig = _calib_signature(entry, project)
         tasks = [(str(f.path), str(cdir / f"{_calib_key(f, sig)}.npy")) for f in frames]

@@ -982,3 +982,15 @@ MAD 正常時逐位元不變。`ALGO_VERSION` 升為 `calib-3`，舊的校正快
 - RedCat 冷像素 19.1／MP，WBPP 14.3（新量法；多在亮核心）
 - Cygnus 亮度雜訊仍多 6%：推測 WBPP 把兩組 dark（39 張）合成一份 master；另 1 張 gain 640 的 light 沒有 dark
 - APU Astro 的契約測試要加彩色合成資料
+
+### 10.15 RAW light 配含黑階的 master（2026-12-08，0.5.1.dev1）
+
+- 問題：`imageio._load_raw` 讀相機 RAW 時扣掉黑階，但做好的 master（PixInsight、Siril 從 RAW 建）讀進來不扣。
+  light 會被多扣一次黑階再除以 flat。IC434（Sony ARW，黑階 512）用 WBPP 的 master 實跑：59 張只對齊 1 張，
+  整個疊圖失敗（「沒有任何一組有足夠的 frame 可以整合」），看不出原因。
+- 修正：light 是 RAW 時讀出每個像素的黑階（`imageio.raw_black_map`），`MasterBuilder.get(..., black=)`：
+  bias／dark 不是 RAW、尺寸相同、中位數有黑階的一半以上 → 扣掉黑階並記 `msg.master_black`。
+  RAW 的校正檔（讀進來已扣過）不動；RAW flat 要扣的 bias／dark 用扣過黑階的；FITS flat 配 FITS bias 照舊（黑階本來就抵消）。
+- `ALGO_VERSION` 升為 `calib-4`（校正快取重建一次）。測試 `tests/test_raw_black.py`（6 個）。
+- 研究背景：紅／藍雜訊 1.1～1.3 倍 WBPP 已查明是評測方式的假象（WBPP VNG 不加白平衡改星色，用星點定比例時放大 Photons 的雜訊；
+  改用星雲背景定比例後各色都跟綠一致），不是 Photons 的問題；細節在 `D:\Astro\Photons_research\RESULTS_2026-11-22.md` 12-08 各節。

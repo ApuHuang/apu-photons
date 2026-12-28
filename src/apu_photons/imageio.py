@@ -102,6 +102,24 @@ def _load_raw(path: Path) -> tuple[np.ndarray, fits.Header]:
     return data, header
 
 
+def is_raw(path: Path) -> bool:
+    return Path(path).suffix.lower() in RAW_SUFFIXES
+
+
+def raw_black_map(path: Path) -> np.ndarray | None:
+    """相機 RAW 每個像素的黑階（`_load_raw` 扣掉的值）；不是 RAW 或讀不到時回傳 None。"""
+    if not is_raw(path):
+        return None
+    import rawpy
+
+    try:
+        with rawpy.imread(str(path)) as raw:
+            black = np.asarray(raw.black_level_per_channel, dtype=np.float32)
+            return black[raw.raw_colors_visible]
+    except Exception:  # noqa: BLE001  讀不到就當作沒有黑階資訊，照舊
+        return None
+
+
 def row_order(header) -> str:
     """影像陣列的列順序。FITS 沒寫 ROWORDER 就照標準當 bottom-up；相機 RAW 讀進來時已標 TOP-DOWN。
 

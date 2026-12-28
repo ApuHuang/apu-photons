@@ -19,9 +19,9 @@ from .backend import CPU, Backend
 from .cache import require_space, tmp_dir
 from .combine import GPU_PEAK_BYTES, clip_combine
 from .i18n import Msg
-from .imageio import cfa_masks, load_image, write_fits
+from .imageio import cfa_masks, is_raw, load_image, write_fits
 
-ALGO_VERSION = "calib-3"  # 2：熱像素改用局部中位數判斷；3：master dark 的 σ 被量化低估時改用剔除極端值後的標準差
+ALGO_VERSION = "calib-4"  # 2：熱像素改用局部中位數判斷；3：master dark 的 σ 被量化低估時改用剔除極端值後的標準差；4：RAW light 配含黑階的 bias／dark 時扣掉黑階
 HOT_SIGMA = 5.0
 # 熱像素：3×3（同色）內中心那格佔的比例；星點再小也會分到周圍（比照 APU Pick）
 HOT_CONCENTRATION = 0.7
@@ -267,30 +267,56 @@ class MasterBuilder:
         write_fits(path, data, hdr)
         return data
 
-    def get(self, sid: str | None, sub: str | None = None) -> np.ndarray | None:
+    def get(self, sid: str | None, sub: str | None = None, black: np.ndarray | None = None) -> np.ndarray | None:
+        """master；black 是 RAW light 的黑階（見 `_without_black`），只用在 bias／dark。"""
         if sid is None:
             return None
-        key = (sid, sub)
-        if key not in self._memo:
-            if self.sets[sid].kind == "flat":
-                sub_data = self.get(sub)
+        if self.sets[sid].kind == "flat":
+            key = (sid, sub, _black_key(black))
+            if key not in self._memo:
+                # flat 本身是 RAW（已扣黑階）時，要扣的 bias／dark 也要是扣過黑階的
+                raw_flat = any(is_raw(f.path) for f in self.sets[sid].frames)
+                sub_data = self.get(sub, black=black if raw_flat else None)
                 extra = {"sub": None if sub_data is None else [sub, float(np.mean(sub_data))]}
                 self._memo[key] = self._combined(sid, extra, (lambda d: d - sub_data) if sub_data is not None else None)
-            else:
-                self._memo[key] = self._combined(sid)
-        return self._memo[key]
+            return self._memo[key]
+        key = (sid, None, None)
+        if key not in self._memo:
+            self._memo[key] = self._combined(sid)
+        data = self._memo[key]
+        if black is None:
+            return data
+        bkey = (sid, None, _black_key(black))
+        if bkey not in self._memo:
+            self._memo[bkey] = self._without_black(sid, data, black)
+        return self._memo[bkey]
 
-    def masters(self, entry: dict, bayer: str | None, shape: tuple[int, int]) -> Masters:
-        """一個校正組（Stage 0 的 calib_groups 一筆）的 master；尺寸不合的不用並提醒。"""
+    def _without_black(self, sid: str, data: np.ndarray, black: np.ndarray) -> np.ndarray:
+        """light 是相機 RAW（讀進來已扣黑階）、bias／dark 卻是不含黑階資訊的檔案（PixInsight、Siril 從 RAW
+        建的 master 常見）時，master 裡還有黑階，light 會被多扣一次（IC434 Sony 512 ADU：59 張只對齊 1 張）。
+        master 的中位數有黑階的一半以上就判斷為含黑階，扣掉並記一行；RAW 的 bias／dark 本來就扣過，不動。"""
+        s = self.sets[sid]
+        if any(is_raw(f.path) for f in s.frames) or data.shape != black.shape:
+            return data
+        level = float(np.median(black))
+        if level <= 0 or float(np.median(data[::4, ::4])) < 0.5 * level:
+            return data
+        self.log(Msg("msg.master_black", kind=s.kind, name=s.frames[0].path.name, black=f"{level:g}"))
+        return data - black
+
+    def masters(self, entry: dict, bayer: str | None, shape: tuple[int, int],
+                black: np.ndarray | None = None) -> Masters:
+        """一個校正組（Stage 0 的 calib_groups 一筆）的 master；尺寸不合的不用並提醒。
+        black：light 是相機 RAW 時的黑階（`imageio.raw_black_map`），用來處理含黑階的 bias／dark。"""
         def fit(kind, data, sid):
             if data is not None and data.shape != tuple(shape):
                 self.warnings.append(Msg("msg.master_shape", kind=kind, name=sid, shape=data.shape, light=tuple(shape)))
                 return None
             return data
 
-        dark = fit("dark", self.get(entry.get("dark")), entry.get("dark"))
-        bias = fit("bias", self.get(entry.get("bias")), entry.get("bias"))
-        flat_raw = fit("flat", self.get(entry.get("flat"), entry.get("flat_sub")), entry.get("flat"))
+        dark = fit("dark", self.get(entry.get("dark"), black=black), entry.get("dark"))
+        bias = fit("bias", self.get(entry.get("bias"), black=black), entry.get("bias"))
+        flat_raw = fit("flat", self.get(entry.get("flat"), entry.get("flat_sub"), black=black), entry.get("flat"))
         flat = normalize_flat(flat_raw, bayer) if flat_raw is not None else None
         bad = hot_from_dark(dark, bayer, self.be) if dark is not None else None
         if flat is not None:
@@ -299,6 +325,10 @@ class MasterBuilder:
         if bad is not None:
             self.log(Msg("msg.bad_pixels", n=int(bad.sum())))
         return Masters(bias=bias, dark=dark, flat=flat, bad=bad)
+
+
+def _black_key(black: np.ndarray | None):
+    return None if black is None else (black.shape, hashlib.sha1(black.tobytes()).hexdigest())
 
 
 def _plane_views(shape, bayer):
