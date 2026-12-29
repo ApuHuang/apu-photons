@@ -309,3 +309,24 @@ def test_dark_prefers_more_frames_within_exposure_tolerance(tmp_path):
     p = ingest([tmp_path / "LIGHT", tmp_path / "DARK2"], warnings, temp_tolerance=3.0)
     (entry,) = p.calib_groups.values()
     assert entry["dark"].startswith("dark 300s")
+
+
+@pytest.mark.parametrize("flat", [False, True])
+def test_missing_dark_temperature_is_a_fallback(tmp_path, flat):
+    """溫差在容許範圍內的 dark 優先於沒寫溫度的 master；找不到才用後者。"""
+    image = np.full((16, 16), 100, np.uint16)
+    header = dict(CAM, DATE_OBS="2026-09-20T14:00:00", FILTER="L")
+    synth.write(tmp_path / "light.fits", image, IMAGETYP="LIGHT", EXPTIME=300.0, CCD_TEMP=-10.0, **header)
+    if flat:
+        for i in range(2):
+            synth.write(tmp_path / f"flat_{i}.fits", image, IMAGETYP="FLAT", EXPTIME=1.0, CCD_TEMP=-10.0, **header)
+
+    dark = dict(header, EXPTIME=1.0 if flat else 300.0, IMAGETYP="MASTER FLAT DARK" if flat else "MASTER DARK")
+    synth.write(tmp_path / "unknown.fits", image, NCOMBINE=50, **dark)
+    synth.write(tmp_path / "measured.fits", image, NCOMBINE=10, CCD_TEMP=-9.0, **dark)
+    key = "flat_sub" if flat else "dark"
+    for tolerance, expected in [(1.0, "measured.fits"), (0.5, "unknown.fits")]:
+        project = ingest([tmp_path], [], temp_tolerance=tolerance)
+        (group,) = project.calib_groups.values()
+        chosen = project.calibration_sets[group[key]]
+        assert chosen.frames[0].name == expected

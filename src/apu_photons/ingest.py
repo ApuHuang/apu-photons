@@ -448,7 +448,10 @@ def _rank(cands: list[CalibrationSet], want: dict, date: str | None, temp: float
             continue
         dt = 0.0
         st = c.get("temp_mean")
-        if temp is not None and st is not None:
+        if temp is not None and st is None:
+            # 缺溫度的校正檔仍可用，但不能當成溫差 0°C 的完整配對。
+            unknown += 1
+        elif temp is not None:
             dt = abs(temp - st)
             if dt > tol:
                 too_far.append(s)
